@@ -26,12 +26,23 @@ class BioRxivProvider(Provider):
         self.name = server
         self.page_size = min(max(page_size, 1), 100)
 
-    def discover(self, query: str, filters: SearchFilters, cursor: str | None = None) -> DiscoveryPage:
+    def discover(
+        self,
+        query: str,
+        filters: SearchFilters,
+        cursor: str | None = None,
+        *,
+        per_page: int | None = None,
+    ) -> DiscoveryPage:
         if not filters.start_date or not filters.end_date:
             raise ValueError("bioRxiv/medRxiv tracking requires start_date and end_date")
         offset = int(cursor or 0)
         endpoint = f"{self.base}/details/{self.server}/{filters.start_date}/{filters.end_date}/{offset}"
-        data = self.http.get(self.name, endpoint, min_interval=1.0).json()
+        params: dict[str, Any] = {}
+        if filters.category:
+            # bioRxiv API accepts underscore-delimited lowercase categories (e.g., cell_biology).
+            params["category"] = filters.category.strip().lower().replace(" ", "_")
+        data = self.http.get(self.name, endpoint, params=params or None, min_interval=1.0).json()
         collection = data.get("collection") or []
         records = [self._parse(item, offset + index + 1) for index, item in enumerate(collection)]
         message = (data.get("messages") or [{}])[0]
@@ -44,7 +55,9 @@ class BioRxivProvider(Provider):
     def enrich(self, identifiers: list[dict[str, str]]) -> list[PaperRecord]:
         return []
 
-    def publication_links(self, start_date: str, end_date: str, cursor: str | None = None) -> tuple[list[PublicationLink], str | None]:
+    def publication_links(
+        self, start_date: str, end_date: str, cursor: str | None = None
+    ) -> tuple[list[PublicationLink], str | None]:
         offset = int(cursor or 0)
         endpoint = f"{self.base}/pubs/{self.server}/{start_date}/{end_date}/{offset}"
         data = self.http.get(self.name, endpoint, min_interval=1.0).json()
@@ -67,16 +80,33 @@ class BioRxivProvider(Provider):
         published_doi = normalize_doi(item.get("published"))
         authors = [Author(name=name.strip()) for name in (item.get("authors") or "").split(";") if name.strip()]
         return PaperRecord(
-            title=item.get("title") or "[untitled]", authors=authors, year=year_from(item.get("date")),
+            title=item.get("title") or "[untitled]",
+            authors=authors,
+            year=year_from(item.get("date")),
             published_date=item.get("date"),
-            journal=self.server, document_type="preprint", doi=doi, abstract=abstract,
+            journal=self.server,
+            document_type="preprint",
+            doi=doi,
+            abstract=abstract,
             abstract_source=self.name if abstract else None,
             url=f"https://www.{self.server}.org/content/{doi}v{version}" if doi else None,
             publication_status="published" if published_doi else "preprint",
-            preprint_version=version, published_doi=published_doi,
-            source=self.name, source_rank=rank,
-            field_sources=provenance(self.name, title=item.get("title"), authors=authors,
-                                     year=item.get("date"), doi=doi, abstract=abstract),
-            raw={"version": version, "date": item.get("date"), "published_doi": published_doi,
-                 "category": item.get("category")},
+            preprint_version=version,
+            published_doi=published_doi,
+            source=self.name,
+            source_rank=rank,
+            field_sources=provenance(
+                self.name,
+                title=item.get("title"),
+                authors=authors,
+                year=item.get("date"),
+                doi=doi,
+                abstract=abstract,
+            ),
+            raw={
+                "version": version,
+                "date": item.get("date"),
+                "published_doi": published_doi,
+                "category": item.get("category"),
+            },
         )

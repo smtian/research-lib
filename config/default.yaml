@@ -12,14 +12,16 @@ providers:
   europe_pmc: {enabled: true, per_page: 50}
   pubmed: {enabled: true, per_page: 50}
   crossref: {enabled: true, per_page: 50}
+  arxiv: {enabled: true, per_page: 50}
 search:
   quick_candidate_limit: 300
   deep_candidate_limit: 1500
   max_pages_per_query: 5
-  default_result_limit: 30
+  default_limit: 10
 tracking:
-  topics_file: config/topics.yml
+  watchlists_file: config/watchlists.yml
   venues_file: config/venues.yml
+  default_preprint_sources: [arxiv, biorxiv, medrxiv]
   arxiv_page_size: 50
   arxiv_min_interval: 3.0
   preprint_page_size: 100

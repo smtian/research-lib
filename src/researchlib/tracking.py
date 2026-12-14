@@ -1,182 +1,460 @@
+"""Live journal, preprint, and watchlist date-window tracking."""
 from __future__ import annotations
 
-import math
+import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
-from .config import Settings
+from .config import DEFAULT_PREPRINT_SOURCES, Settings
 from .http import HTTPClient
 from .merge import merge_records
 from .models import PaperRecord, SearchFilters, TrackResult
+from .progress import ProgressCallback, emit_progress
 from .providers.arxiv import ArxivProvider
 from .providers.biorxiv import BioRxivProvider
 from .providers.crossref import CrossrefProvider
-from .topics import Topic, load_topics
-from .venues import find_venue, load_venues
+from .providers.europe_pmc import EuropePMCProvider
+from .providers.openalex import OpenAlexProvider
+from .providers.utils import parse_iso_date
+from .query import plain_query
+from .venues import Venue, load_venues, resolve_venues
+from .watchlists import load_watchlists
+
+SUPPORTED_PREPRINT_SOURCES = set(DEFAULT_PREPRINT_SOURCES)
+
+
+def resolve_date_window(
+    *,
+    days: int = 7,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    today: date | None = None,
+) -> tuple[str, str]:
+    ref_today = today or datetime.now(timezone.utc).date()
+    parsed_start = parse_iso_date(from_date, field_name="from_date")
+    parsed_end = parse_iso_date(to_date, field_name="to_date")
+    end = parsed_end or ref_today
+    start = parsed_start or (end - timedelta(days=max(days - 1, 0)))
+    if start > end:
+        raise ValueError("from_date must be <= to_date")
+    return start.isoformat(), end.isoformat()
+
+
+def _matches_query_locally(record: PaperRecord, query: str) -> bool:
+    """Fallback local filter when an upstream endpoint (e.g. bioRxiv API) lacks search."""
+    cleaned = plain_query(query).casefold()
+    terms = [t for t in re.findall(r"[\w-]{2,}", cleaned)]
+    if not terms:
+        return True
+    haystack = f"{record.title} {record.abstract or ''}".casefold()
+    return any(term in haystack for term in terms)
+
+
+def _sort_newest(papers: list[PaperRecord]) -> list[PaperRecord]:
+    return sorted(
+        papers,
+        key=lambda paper: (paper.published_date or f"{paper.year or 0:04d}", paper.title.casefold()),
+        reverse=True,
+    )
 
 
 class RealtimeTracker:
     def __init__(self, http: HTTPClient, settings: Settings):
         self.http, self.settings = http, settings
-        self.topics = load_topics(settings.tracking.topics_file)
         self.venues = load_venues(settings.tracking.venues_file)
+        self.watchlists = load_watchlists(settings.tracking.watchlists_file)
 
     def track_venues(
-        self, *, days: int = 7, venue: str | None = None, limit: int = 20,
+        self,
+        *,
+        days: int = 7,
+        venues: list[str] | None = None,
+        tags: list[str] | None = None,
+        query: str | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        article_types: str = "articles",
+        limit: int = 20,
         today: date | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> TrackResult:
-        today = today or datetime.now(timezone.utc).date()
-        start = today - timedelta(days=max(days - 1, 0))
-        selected = [find_venue(self.venues, venue)] if venue else [item for item in self.venues.values() if item.enabled]
-        jobs = []
-        for item in selected:
-            # Query both formats for one requested venue; use the preferred online ISSN in a broad sweep.
-            issns = item.issns if venue else [item.issn_online or item.issn_print]
-            jobs.extend((item, issn) for issn in issns if issn)
-        quota = max(1, math.ceil(max(limit, 1) / max(len(jobs), 1)))
+        if article_types not in {"articles", "all"}:
+            raise ValueError("article_types must be articles or all")
+        start, end = resolve_date_window(days=days, from_date=from_date, to_date=to_date, today=today)
+        selected = resolve_venues(self.venues, venues=venues, tags=tags)
+        if not selected:
+            raise ValueError("no enabled venues matched the requested filters")
+
+        clamped_limit = min(max(limit, 1), 100)
+        issns = list(dict.fromkeys(issn for item in selected for issn in item.issns))
         records: list[PaperRecord] = []
         failures: dict[str, str] = {}
-        cursors: dict[str, str] = {}
-        with ThreadPoolExecutor(max_workers=min(len(jobs), 8) or 1) as executor:
-            futures = {
-                executor.submit(self._venue_job, item, issn, start.isoformat(), today.isoformat(), quota): (item, issn)
-                for item, issn in jobs
-            }
-            for future in as_completed(futures):
-                item, issn = futures[future]
-                key = f"{item.slug}:{issn}"
-                try:
-                    found, cursor = future.result()
-                    records.extend(found)
-                    if cursor:
-                        cursors[key] = cursor
-                except Exception as exc:
-                    failures[key] = f"{type(exc).__name__}: {str(exc)[:240]}"
+        has_more = False
+
+        # Batch via OpenAlex (supports multi-ISSN filtering, newest-first sorting, abstracts, and keywords).
+        openalex_ok = False
+        openalex = OpenAlexProvider(self.http)
+        chunk_size = 25
+        emit_progress(on_progress, f"Tracking {len(selected)} venue(s) via OpenAlex ({start}..{end})...")
+        for idx in range(0, len(issns), chunk_size):
+            chunk = issns[idx : idx + chunk_size]
+            try:
+                found, total = openalex.track_venues(
+                    chunk,
+                    start,
+                    end,
+                    query=query,
+                    article_types=article_types,
+                    limit=min(max(clamped_limit * 2, 40), 100),
+                )
+                records.extend(found)
+                openalex_ok = True
+                if total > len(found):
+                    has_more = True
+                emit_progress(on_progress, f"OpenAlex returned {len(records)} candidate(s)...")
+            except Exception as exc:
+                failures[f"openalex:batch{idx // chunk_size + 1}"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+                emit_progress(on_progress, "OpenAlex failed; falling back to Crossref...")
+
+        # Supplement with Crossref when tracking a focused set of venues (freshest DOI registrations)
+        # or as a fallback whenever OpenAlex fails.
+        if len(selected) <= 5 or not openalex_ok:
+            cr_jobs = [
+                (item, issn)
+                for item in selected
+                for issn in (item.issns if len(selected) <= 2 else [item.issn_online or item.issn_print])
+                if issn
+            ]
+            per_job_quota = min(max(clamped_limit, 25), 100)
+            emit_progress(on_progress, f"Checking Crossref updates ({len(cr_jobs)} ISSN(s))...")
+            cr_done = 0
+            with ThreadPoolExecutor(max_workers=min(len(cr_jobs), 8) or 1) as executor:
+                futures = {
+                    executor.submit(
+                        self._crossref_venue_job,
+                        item,
+                        issn,
+                        start,
+                        end,
+                        per_job_quota,
+                        query=query,
+                        article_types=article_types,
+                    ): (item, issn)
+                    for item, issn in cr_jobs
+                }
+                for future in as_completed(futures):
+                    item, issn = futures[future]
+                    key = f"crossref:{item.slug}:{issn}"
+                    cr_done += 1
+                    try:
+                        found, more = future.result()
+                        records.extend(found)
+                        has_more = has_more or more
+                    except Exception as exc:
+                        failures[key] = f"{type(exc).__name__}: {str(exc)[:240]}"
+                    emit_progress(on_progress, f"Crossref ({cr_done}/{len(cr_jobs)}): {item.slug}")
+
         merged = merge_records(records)
-        papers = [item.paper for item in merged]
-        papers.sort(key=lambda paper: (paper.published_date or f"{paper.year or 0:04d}", paper.title.casefold()), reverse=True)
+        papers = _sort_newest([item.paper for item in merged])
+        shown = papers[:clamped_limit]
+        has_more = has_more or len(papers) > clamped_limit
+        status = "error" if (failures and not shown) else ("partial" if failures else "ok")
         return TrackResult(
-            source_type="venues", window_start=start.isoformat(), window_end=today.isoformat(),
-            raw_candidates=len(records), unique_candidates=len(merged),
-            truncated=bool(cursors) or len(papers) > limit, failures=failures, next_cursors=cursors,
-            results=papers[:min(max(limit, 1), 100)],
+            status=status,
+            source_type="venues",
+            window_start=start,
+            window_end=end,
+            query=query,
+            returned=len(shown),
+            raw_candidates=len(records),
+            unique_candidates=len(merged),
+            has_more=has_more,
+            failures=failures,
+            results=shown,
         )
 
-    def _venue_job(self, venue, issn: str, start: str, end: str, quota: int) -> tuple[list[PaperRecord], str | None]:
-        provider = CrossrefProvider(self.http, min(venue.fetch.rows, quota))
-        records = []
+    def _crossref_venue_job(
+        self,
+        venue: Venue,
+        issn: str,
+        start: str,
+        end: str,
+        quota: int,
+        *,
+        query: str | None = None,
+        article_types: str = "articles",
+    ) -> tuple[list[PaperRecord], bool]:
+        rows = min(venue.fetch.rows, quota)
+        provider = CrossrefProvider(self.http, rows)
+        records: list[PaperRecord] = []
         cursor = None
         for _ in range(min(venue.fetch.max_pages, self.settings.tracking.max_pages_per_source)):
             page = provider.track_venue(
-                issn, start, end, cursor=cursor, rows=min(venue.fetch.rows, quota)
+                issn,
+                start,
+                end,
+                cursor=cursor,
+                rows=rows,
+                query=query,
+                article_types=article_types,
             )
-            for record in page.records:
-                if record.journal and record.journal.casefold() not in venue.accepted_names:
-                    continue
-                records.append(record)
-                if len(records) >= quota:
-                    return records, page.next_cursor
+            records.extend(page.records[: max(0, quota - len(records))])
+            if len(records) >= quota:
+                return records, bool(page.next_cursor or not page.done)
             if page.done or not page.next_cursor:
-                return records, None
+                return records, False
             cursor = page.next_cursor
-        return records, cursor
+        return records, bool(cursor)
 
     def track_preprints(
-        self, *, days: int = 7, topic: str | None = None, limit: int = 20,
-        sources: list[str] | None = None, today: date | None = None,
+        self,
+        *,
+        days: int = 7,
+        query: str | None = None,
+        sources: list[str] | None = None,
+        categories: list[str] | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        limit: int = 20,
+        today: date | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> TrackResult:
-        today = today or datetime.now(timezone.utc).date()
-        start = today - timedelta(days=max(days - 1, 0))
-        selected_topics = [self.topics[topic]] if topic else list(self.topics.values())
-        requested = list(dict.fromkeys(sources or ["arxiv", "biorxiv", "medrxiv"]))
-        invalid = set(requested) - {"arxiv", "biorxiv", "medrxiv"}
+        start, end = resolve_date_window(days=days, from_date=from_date, to_date=to_date, today=today)
+        requested = list(
+            dict.fromkeys(
+                s.strip().lower()
+                for s in (sources or self.settings.tracking.default_preprint_sources)
+                if s.strip()
+            )
+        )
+        invalid = set(requested) - SUPPORTED_PREPRINT_SOURCES
         if invalid:
-            raise ValueError(f"unsupported preprint sources: {','.join(sorted(invalid))}")
-        quota = max(1, math.ceil(max(limit, 1) / max(len(requested), 1)))
+            raise ValueError(
+                f"unsupported preprint source(s): {', '.join(sorted(invalid))}; "
+                f"available: {', '.join(DEFAULT_PREPRINT_SOURCES)}"
+            )
+        clamped_limit = min(max(limit, 1), 100)
+        cat_list = [c.strip() for c in (categories or []) if c.strip()]
+        per_source_quota = min(max(clamped_limit, 25), 100)
+
         records: list[PaperRecord] = []
         failures: dict[str, str] = {}
-        cursors: dict[str, str] = {}
+        has_more = False
+        emit_progress(on_progress, f"Tracking preprints ({', '.join(requested)}, {start}..{end})...")
+        done = 0
         with ThreadPoolExecutor(max_workers=len(requested) or 1) as executor:
             futures = {}
             for source in requested:
                 if source == "arxiv":
-                    futures[executor.submit(self._arxiv_job, selected_topics, start.isoformat(), today.isoformat(), quota)] = source
+                    futures[
+                        executor.submit(self._arxiv_job, query, cat_list, start, end, per_source_quota)
+                    ] = source
                 else:
-                    futures[executor.submit(self._rxiv_job, source, selected_topics, start.isoformat(), today.isoformat(), quota)] = source
+                    futures[
+                        executor.submit(self._rxiv_job, source, query, cat_list, start, end, per_source_quota)
+                    ] = source
             for future in as_completed(futures):
                 source = futures[future]
+                done += 1
                 try:
-                    found, cursor = future.result()
+                    found, more = future.result()
                     records.extend(found)
-                    if cursor:
-                        cursors[source] = cursor
+                    has_more = has_more or more
+                    emit_progress(on_progress, f"Preprints ({done}/{len(requested)}): {source} ({len(found)})")
                 except Exception as exc:
                     failures[source] = f"{type(exc).__name__}: {str(exc)[:240]}"
+                    emit_progress(on_progress, f"Preprints ({done}/{len(requested)}): {source} (failed)")
+
         merged = merge_records(records)
-        papers = [item.paper for item in merged]
-        papers.sort(key=lambda paper: (paper.published_date or f"{paper.year or 0:04d}", paper.title.casefold()), reverse=True)
+        papers = _sort_newest([item.paper for item in merged])
+        shown = papers[:clamped_limit]
+        has_more = has_more or len(papers) > clamped_limit
+        status = "error" if (failures and not shown) else ("partial" if failures else "ok")
         return TrackResult(
-            source_type="preprints", window_start=start.isoformat(), window_end=today.isoformat(),
-            raw_candidates=len(records), unique_candidates=len(merged),
-            truncated=bool(cursors) or len(papers) > limit, failures=failures, next_cursors=cursors,
-            results=papers[:min(max(limit, 1), 100)],
+            status=status,
+            source_type="preprints",
+            window_start=start,
+            window_end=end,
+            query=query,
+            returned=len(shown),
+            raw_candidates=len(records),
+            unique_candidates=len(merged),
+            has_more=has_more,
+            failures=failures,
+            results=shown,
         )
 
-    def _arxiv_job(self, topics: list[Topic], start: str, end: str, quota: int) -> tuple[list[PaperRecord], str | None]:
-        provider = ArxivProvider(
-            self.http, min(self.settings.tracking.arxiv_page_size, quota),
-            self.settings.tracking.arxiv_min_interval,
+    def _arxiv_job(
+        self, query: str | None, categories: list[str], start: str, end: str, quota: int
+    ) -> tuple[list[PaperRecord], bool]:
+        page_size = min(self.settings.tracking.arxiv_page_size, quota)
+        provider = ArxivProvider(self.http, page_size, self.settings.tracking.arxiv_min_interval)
+        filters = SearchFilters(
+            start_date=start,
+            end_date=end,
+            category=",".join(categories) if categories else None,
+            sort="recent",
         )
-        query = self._arxiv_query(topics)
-        records, cursor = [], None
+        records: list[PaperRecord] = []
+        cursor = None
         for _ in range(self.settings.tracking.max_pages_per_source):
-            page = provider.discover(query, SearchFilters(start_date=start, end_date=end), cursor)
-            records.extend(page.records[:max(0, quota - len(records))])
-            if page.done or not page.next_cursor or len(records) >= quota:
-                return records, page.next_cursor if len(records) >= quota else None
+            page = provider.discover(query or "", filters, cursor, per_page=page_size)
+            records.extend(page.records[: max(0, quota - len(records))])
+            if len(records) >= quota:
+                return records, bool(page.next_cursor or not page.done)
+            if page.done or not page.next_cursor:
+                return records, False
             cursor = page.next_cursor
-        return records, cursor
+        return records, bool(cursor)
 
     def _rxiv_job(
-        self, source: str, topics: list[Topic], start: str, end: str, quota: int
-    ) -> tuple[list[PaperRecord], str | None]:
+        self,
+        source: str,
+        query: str | None,
+        categories: list[str],
+        start: str,
+        end: str,
+        quota: int,
+    ) -> tuple[list[PaperRecord], bool]:
+        # When a keyword query is given (and no bioRxiv-specific category filter), use Europe PMC
+        # for full-window server-side search so recent preprints are not missed by pagination caps.
+        if query and query.strip() and not categories:
+            try:
+                page = EuropePMCProvider(self.http).track_preprints(
+                    source, start, end, query=query, limit=quota
+                )
+                return page.records[:quota], not page.done
+            except Exception:
+                # Fall back to direct bioRxiv/medRxiv date-window scan below.
+                pass
+
         provider = BioRxivProvider(self.http, source, self.settings.tracking.preprint_page_size)
-        records, cursor = [], None
+        filters = SearchFilters(
+            start_date=start,
+            end_date=end,
+            category=categories[0] if categories else None,
+        )
+        records: list[PaperRecord] = []
+        cursor = None
         for _ in range(self.settings.tracking.max_pages_per_source):
-            page = provider.discover("", SearchFilters(start_date=start, end_date=end), cursor)
+            page = provider.discover("", filters, cursor)
             for record in page.records:
-                if self._topic_match(record, topics):
-                    records.append(record)
-                    if len(records) >= quota:
-                        break
-            if page.done or not page.next_cursor or len(records) >= quota:
-                cursor = page.next_cursor if len(records) >= quota else None
-                break
+                if query and query.strip() and not _matches_query_locally(record, query):
+                    continue
+                records.append(record)
+                if len(records) >= quota:
+                    return records, bool(page.next_cursor or not page.done)
+            if page.done or not page.next_cursor:
+                return records, False
             cursor = page.next_cursor
-        links_cursor = None
-        links = {}
-        for _ in range(self.settings.tracking.max_pages_per_source if records else 0):
-            page_links, links_cursor = provider.publication_links(start, end, links_cursor)
-            links.update({link.preprint_doi: link.published_doi for link in page_links})
-            if not links_cursor:
-                break
-        for record in records:
-            if record.doi in links:
-                record.published_doi = links[record.doi]
-                record.publication_status = "published"
-        return records, cursor or links_cursor
+        return records, bool(cursor)
 
-    @staticmethod
-    def _topic_match(record: PaperRecord, topics: list[Topic]) -> bool:
-        text = f"{record.title} {record.abstract or ''}".casefold()
-        for topic in topics:
-            if any(term.casefold() in text for term in topic.exclude):
-                continue
-            if any(term.casefold() in text for term in topic.synonyms + topic.include):
-                return True
-        return False
+    def track_watchlist(
+        self,
+        name: str,
+        *,
+        days: int | None = None,
+        from_date: str | None = None,
+        to_date: str | None = None,
+        limit: int | None = None,
+        today: date | None = None,
+        on_progress: ProgressCallback | None = None,
+    ) -> TrackResult:
+        slug = name.strip()
+        if slug not in self.watchlists:
+            available = ", ".join(sorted(self.watchlists)) or "(none)"
+            raise ValueError(f"unknown watchlist: {name}; available: {available}")
+        wl = self.watchlists[slug]
+        effective_days = days if days is not None else wl.days
+        effective_limit = min(max(limit if limit is not None else (wl.limit or 20), 1), 100)
+        start, end = resolve_date_window(
+            days=effective_days, from_date=from_date, to_date=to_date, today=today
+        )
 
-    @staticmethod
-    def _arxiv_query(topics: list[Topic]) -> str:
-        terms = list(dict.fromkeys(term for topic in topics for term in topic.synonyms + topic.include))
-        return "(" + " OR ".join(f'all:"{term}"' for term in terms) + ")"
+        jobs = []
+        if wl.tracks_venues:
+            jobs.append((
+                "venues",
+                lambda: self.track_venues(
+                    days=effective_days,
+                    venues=wl.venues or None,
+                    tags=wl.venue_tags or None,
+                    query=wl.query,
+                    from_date=start,
+                    to_date=end,
+                    limit=effective_limit,
+                    today=today,
+                ),
+            ))
+        if wl.tracks_preprints:
+            jobs.append((
+                "preprints",
+                lambda: self.track_preprints(
+                    days=effective_days,
+                    query=wl.query,
+                    sources=wl.preprint_sources or None,
+                    categories=wl.categories or None,
+                    from_date=start,
+                    to_date=end,
+                    limit=effective_limit,
+                    today=today,
+                ),
+            ))
+        if not jobs:
+            # A query-only watchlist defaults to tracking default preprint sources.
+            jobs.append((
+                "preprints",
+                lambda: self.track_preprints(
+                    days=effective_days,
+                    query=wl.query,
+                    from_date=start,
+                    to_date=end,
+                    limit=effective_limit,
+                    today=today,
+                ),
+            ))
+
+        records: list[PaperRecord] = []
+        failures: dict[str, str] = {}
+        has_more = False
+        raw_count = 0
+        labels = [label for label, _ in jobs]
+        emit_progress(on_progress, f"Running watchlist '{slug}' ({' + '.join(labels)}, {start}..{end})...")
+        done = 0
+
+        with ThreadPoolExecutor(max_workers=len(jobs)) as executor:
+            futures = {executor.submit(fn): label for label, fn in jobs}
+            for future in as_completed(futures):
+                label = futures[future]
+                done += 1
+                try:
+                    sub = future.result()
+                    records.extend(sub.results)
+                    raw_count += sub.raw_candidates
+                    has_more = has_more or sub.has_more
+                    for k, v in sub.failures.items():
+                        failures[f"{label}:{k}"] = v
+                    emit_progress(on_progress, f"Watchlist '{slug}' ({done}/{len(jobs)}): {label} ({len(sub.results)})")
+                except Exception as exc:
+                    failures[label] = f"{type(exc).__name__}: {str(exc)[:240]}"
+                    emit_progress(on_progress, f"Watchlist '{slug}' ({done}/{len(jobs)}): {label} (failed)")
+
+        merged = merge_records(records)
+        papers = _sort_newest([item.paper for item in merged])
+        shown = papers[:effective_limit]
+        has_more = has_more or len(papers) > effective_limit
+        status = "error" if (failures and not shown) else ("partial" if failures else "ok")
+        return TrackResult(
+            status=status,
+            source_type="watchlist",
+            window_start=start,
+            window_end=end,
+            watchlist=slug,
+            query=wl.query,
+            returned=len(shown),
+            raw_candidates=raw_count,
+            unique_candidates=len(merged),
+            has_more=has_more,
+            failures=failures,
+            results=shown,
+        )

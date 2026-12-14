@@ -20,11 +20,22 @@ def test_openalex_abstract_and_cursor(http_settings):
     assert restore_abstract({"world": [1], "hello": [0]}) == "hello world"
     def handler(request):
         return httpx.Response(200, json={
-            "results": [{"id": "https://openalex.org/W1", "title": "T", "abstract_inverted_index": {"A": [0]}}],
+            "results": [{
+                "id": "https://openalex.org/W1",
+                "title": "T",
+                "doi": "https://doi.org/10.48550/arXiv.2501.12345",
+                "ids": {
+                    "pmid": "https://pubmed.ncbi.nlm.nih.gov/21551138",
+                    "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/3106190",
+                },
+                "abstract_inverted_index": {"A": [0]},
+            }],
             "meta": {"next_cursor": "next"},
         }, request=request)
     page = OpenAlexProvider(client(http_settings, handler)).discover("protein", SearchFilters())
-    assert page.records[0].abstract == "A" and page.next_cursor == "next"
+    rec = page.records[0]
+    assert rec.abstract == "A" and page.next_cursor == "next"
+    assert rec.pmid == "21551138" and rec.pmcid == "PMC3106190" and rec.arxiv_id == "2501.12345"
 
 
 def test_pubmed_multisection_xml(http_settings):

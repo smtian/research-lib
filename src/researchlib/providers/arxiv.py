@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from typing import Any
 
 from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
@@ -22,24 +21,55 @@ class ArxivProvider(Provider):
         self.page_size = min(max(page_size, 1), 2000)
         self.min_interval = max(min_interval, 3.0)
 
-    def discover(self, query: str, filters: SearchFilters, cursor: str | None = None) -> DiscoveryPage:
-        actual = arxiv_query(query)
+    def discover(
+        self,
+        query: str,
+        filters: SearchFilters,
+        cursor: str | None = None,
+        *,
+        per_page: int | None = None,
+    ) -> DiscoveryPage:
+        clauses: list[str] = []
+        if query and query.strip():
+            compiled = arxiv_query(query)
+            if compiled:
+                clauses.append(f"({compiled})")
+        if filters.category:
+            cats = [c.strip() for c in filters.category.split(",") if c.strip()]
+            if len(cats) == 1:
+                clauses.append(f"cat:{cats[0]}")
+            elif cats:
+                clauses.append("(" + " OR ".join(f"cat:{c}" for c in cats) + ")")
+        if filters.author:
+            clauses.append(f'au:"{filters.author.strip()}"')
         start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
         end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
         if start_date or end_date:
             start = (start_date or "1900-01-01").replace("-", "") + "0000"
             end = (end_date or "2999-12-31").replace("-", "") + "2359"
-            actual = f"({actual}) AND submittedDate:[{start} TO {end}]"
+            clauses.append(f"submittedDate:[{start} TO {end}]")
+        actual = " AND ".join(clauses) if clauses else "all:*"
         start_index = int(cursor or 0)
+        max_results = min(max(per_page or self.page_size, 1), 2000)
+        sort_by = (
+            "submittedDate"
+            if (filters.sort == "recent" or filters.start_date or filters.end_date)
+            else "relevance"
+        )
         response = self.http.get(
-            self.name, self.url,
-            params={"search_query": actual, "start": start_index, "max_results": self.page_size,
-                    "sortBy": "submittedDate" if (filters.start_date or filters.end_date) else "relevance",
-                    "sortOrder": "descending"},
+            self.name,
+            self.url,
+            params={
+                "search_query": actual,
+                "start": start_index,
+                "max_results": max_results,
+                "sortBy": sort_by,
+                "sortOrder": "descending",
+            },
             min_interval=self.min_interval,
         )
         records = self._parse(response.content, start_index)
-        next_cursor = str(start_index + len(records)) if len(records) == self.page_size else None
+        next_cursor = str(start_index + len(records)) if len(records) == max_results else None
         return DiscoveryPage(records=records, next_cursor=next_cursor, done=next_cursor is None, actual_query=actual)
 
     def enrich(self, identifiers: list[dict[str, str]]) -> list[PaperRecord]:
@@ -47,7 +77,9 @@ class ArxivProvider(Provider):
         if not ids:
             return []
         response = self.http.get(
-            self.name, self.url, params={"id_list": ",".join(ids), "max_results": len(ids)},
+            self.name,
+            self.url,
+            params={"id_list": ",".join(ids), "max_results": len(ids)},
             min_interval=self.min_interval,
         )
         return self._parse(response.content, 0)
@@ -72,15 +104,30 @@ class ArxivProvider(Provider):
                 if (name := clean_text(author.findtext("atom:name", namespaces=ATOM)))
             ]
             records.append(PaperRecord(
-                title=title, authors=authors, year=year_from(published),
-                published_date=published[:10] if published else None, document_type="preprint",
-                doi=None, arxiv_id=arxiv_id, abstract=abstract,
-                abstract_source=self.name if abstract else None, url=identifier_url or None,
-                publication_status="preprint", source=self.name, source_rank=rank,
-                preprint_version=version, published_doi=doi,
-                field_sources=provenance(self.name, title=title, authors=authors, year=published,
-                                         arxiv_id=arxiv_id, abstract=abstract),
+                title=title,
+                authors=authors,
+                year=year_from(published),
+                published_date=published[:10] if published else None,
+                journal="arXiv",
+                document_type="preprint",
+                doi=None,
+                arxiv_id=arxiv_id,
+                abstract=abstract,
+                abstract_source=self.name if abstract else None,
+                url=identifier_url or None,
+                publication_status="preprint",
+                source=self.name,
+                source_rank=rank,
+                preprint_version=version,
+                published_doi=doi,
+                field_sources=provenance(
+                    self.name,
+                    title=title,
+                    authors=authors,
+                    year=published,
+                    arxiv_id=arxiv_id,
+                    abstract=abstract,
+                ),
                 raw={"version": version, "published": published, "updated": updated},
             ))
         return records
-

@@ -52,9 +52,21 @@ class SearchFilters(BaseModel):
     to_year: int | None = None
     start_date: str | None = None
     end_date: str | None = None
+    author: str | None = None
+    venue: str | None = None
+    venues: list[str] = Field(default_factory=list)
+    venue_issns: list[str] = Field(default_factory=list)
+    category: str | None = None
+    include_preprints: bool = True
     mesh: list[str] = Field(default_factory=list)
     semantic: bool = False
-    bulk: bool = False
+    sort: str = "relevance"
+
+    @property
+    def effective_venues(self) -> list[str]:
+        if self.venues:
+            return self.venues
+        return [self.venue] if self.venue else []
 
 
 class SearchHit(BaseModel):
@@ -67,53 +79,63 @@ class SearchHit(BaseModel):
 
 
 class RealtimeSearchResult(BaseModel):
-    queries: list[str]
+    status: str = "ok"
+    query: str
+    sources: list[str] = Field(default_factory=list)
+    sort: str = "relevance"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    returned: int = 0
     raw_candidates: int
     unique_candidates: int
-    truncated: bool
+    has_more: bool = False
     candidates_truncated: bool = False
     display_truncated: bool = False
-    complete: bool = False
     failures: dict[str, str] = Field(default_factory=dict)
     results: list[SearchHit]
 
 
 class TrackResult(BaseModel):
+    status: str = "ok"
     source_type: str
     window_start: str
     window_end: str
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    watchlist: str | None = None
+    query: str | None = None
+    returned: int = 0
     raw_candidates: int
     unique_candidates: int
-    truncated: bool
+    has_more: bool = False
     failures: dict[str, str] = Field(default_factory=dict)
-    next_cursors: dict[str, str] = Field(default_factory=dict)
     results: list[PaperRecord]
 
 
 class RelatedPaperList(BaseModel):
     total: int | None = None
+    returned: int = 0
     raw_candidates: int = 0
     unique_candidates: int = 0
     candidates_truncated: bool = False
     display_truncated: bool = False
-    truncated: bool = False
+    has_more: bool = False
     complete: bool = False
     failures: dict[str, str] = Field(default_factory=dict)
     results: list[PaperRecord] = Field(default_factory=list)
 
 
 class RelatedPapersResult(BaseModel):
-    doi: str
+    identifier: str
+    doi: str | None = None
+    openalex_id: str | None = None
     status: str
+    direction: str = "both"
+    sort: str = "citations"
     limit: int
     source: str = "openalex"
-    sort: str = "citation_count:desc"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     paper: PaperRecord | None = None
-    references: RelatedPaperList = Field(default_factory=RelatedPaperList)
-    citations: RelatedPaperList = Field(default_factory=RelatedPaperList)
+    references: RelatedPaperList | None = None
+    citations: RelatedPaperList | None = None
     complete: bool = False
     failures: dict[str, str] = Field(default_factory=dict)
     error: str | None = None

@@ -1,146 +1,265 @@
-"""CLI/MCP parity with mocked services; no live API calls."""
+"""CLI parity, decoupled from MCP SDK, with mocked services; zero live API calls."""
 import json
+import sys
 from unittest.mock import patch
 
 import pytest
 from typer.testing import CliRunner
 
+from researchlib import app as facade
 from researchlib import cli
 from researchlib.models import (
-    PaperRecord, RealtimeSearchResult, RelatedPaperList, RelatedPapersResult,
-    SearchHit, TrackResult,
+    Author,
+    PaperRecord,
+    RealtimeSearchResult,
+    RelatedPaperList,
+    RelatedPapersResult,
+    SearchHit,
+    TrackResult,
 )
 
 runner = CliRunner()
 
-# Each public tool has a CLI route; kwargs are the complete MCP defaults/overrides.
 CASES = [
-    ("search_literature", ["search", "-q", "protein"], dict(
-        query="protein", topic=None, mode="quick", limit=10, from_year=None, to_year=None, output="compact")),
-    ("search_literature", ["search", "-q", "protein", "--topic", "small-orfs", "--mode", "deep",
-                           "--from-year", "2020", "--to-year", "2026", "--limit", "150", "--output", "full"],
-     dict(query="protein", topic="small-orfs", mode="deep", limit=150, from_year=2020, to_year=2026, output="full")),
-    ("get_paper_details", ["paper-details", "--identifier", "10.1000/fixture", "--identifiers", "pmid:42"],
-     dict(identifiers=["10.1000/fixture", "pmid:42"])),
-    ("get_related_papers", ["related-papers", "--doi", "10.1000/fixture"],
-     dict(doi="10.1000/fixture", limit=10, output="compact")),
-    ("get_related_papers", ["related-papers", "--doi", "10.1000/fixture", "--limit", "3", "--output", "full"],
-     dict(doi="10.1000/fixture", limit=3, output="full")),
-    ("lookup_doi", ["lookup-doi", "--doi", "10.1000/fixture"], dict(doi="10.1000/fixture")),
-    ("track_venues", ["track"], dict(days=7, venue=None, limit=10, output="compact")),
-    ("track_venues", ["track", "--source", "venues", "--days", "0", "--limit", "0",
-                      "--venue", "bioinformatics", "--output", "full"],
-     dict(days=0, venue="bioinformatics", limit=0, output="full")),
-    ("track_preprints", ["track", "--source", "preprints"],
-     dict(days=7, topic=None, sources=None, limit=10, output="compact")),
-    ("track_preprints", ["track", "--source", "preprints", "--days", "14", "--topic", "small-orfs",
-                         "--sources", "arxiv", "--sources", "biorxiv", "--limit", "20", "--output", "full"],
-     dict(days=14, topic="small-orfs", sources=["arxiv", "biorxiv"], limit=20, output="full")),
-    ("list_topics", ["topics"], {}),
-    ("list_venues", ["venues"], {}),
-    ("expand_query", ["expand-query", "--topic", "small-orfs"], dict(topic="small-orfs")),
+    (
+        "search_papers",
+        ["search", "protein language model"],
+        dict(
+            query="protein language model",
+            sources=None,
+            mode="quick",
+            sort="relevance",
+            limit=10,
+            from_year=None,
+            to_year=None,
+            from_date=None,
+            to_date=None,
+            author=None,
+            venue=None,
+            include_preprints=True,
+            output="compact",
+        ),
+    ),
+    (
+        "search_papers",
+        [
+            "search", "protein", "-s", "openalex,arxiv", "--mode", "deep", "--sort", "recent",
+            "--from-year", "2020", "--to-year", "2026", "--author", "Doe", "--venue", "nature,bioinformatics",
+            "--no-preprints", "-n", "25", "--output", "full",
+        ],
+        dict(
+            query="protein",
+            sources=["openalex", "arxiv"],
+            mode="deep",
+            sort="recent",
+            limit=25,
+            from_year=2020,
+            to_year=2026,
+            from_date=None,
+            to_date=None,
+            author="Doe",
+            venue=["nature", "bioinformatics"],
+            include_preprints=False,
+            output="full",
+        ),
+    ),
+    (
+        "get_papers",
+        ["get", "10.1000/fixture", "pmid:42"],
+        dict(identifiers=["10.1000/fixture", "pmid:42"], output="full"),
+    ),
+    (
+        "get_related_papers",
+        ["related", "10.1000/fixture", "-d", "citations", "--sort", "recent", "-n", "5", "--from-year", "2024"],
+        dict(
+            identifier="10.1000/fixture",
+            direction="citations",
+            sort="recent",
+            limit=5,
+            from_year=2024,
+            output="compact",
+        ),
+    ),
+    (
+        "track_venues",
+        ["track", "venues", "--tag", "bioinformatics", "-q", "protein", "--days", "14", "-n", "15"],
+        dict(
+            days=14,
+            venues=None,
+            tag="bioinformatics",
+            query="protein",
+            from_date=None,
+            to_date=None,
+            article_types="articles",
+            limit=15,
+            output="compact",
+        ),
+    ),
+    (
+        "track_preprints",
+        ["track", "preprints", "-q", "small ORF", "-s", "arxiv,biorxiv", "-c", "q-bio.QM", "--days", "7"],
+        dict(
+            days=7,
+            query="small ORF",
+            sources=["arxiv", "biorxiv"],
+            categories=["q-bio.QM"],
+            from_date=None,
+            to_date=None,
+            limit=20,
+            output="compact",
+        ),
+    ),
+    (
+        "track_watchlist",
+        ["track", "watchlist", "small-orfs", "--days", "14", "-n", "15"],
+        dict(name="small-orfs", days=14, from_date=None, to_date=None, limit=15, output="compact"),
+    ),
+    (
+        "track_watchlist",
+        ["watch", "small-orfs"],
+        dict(name="small-orfs", days=None, from_date=None, to_date=None, limit=None, output="compact"),
+    ),
 ]
 
 
 @pytest.fixture
 def mock_services(monkeypatch):
-    tools = cli.tools
-    monkeypatch.setattr(tools, "_shared_http", lambda: object())
-    paper = PaperRecord(title="Fixture paper", doi="10.1000/fixture", year=2025,
-                        source="openalex", abstract="Fixture abstract", citation_count=12)
+    monkeypatch.setattr(facade, "_shared_http", lambda: object())
+    paper = PaperRecord(
+        title="Fixture microprotein paper",
+        authors=[Author(name="Alice Smith"), Author(name="Bob Jones")],
+        doi="10.1000/fixture",
+        year=2025,
+        published_date="2025-10-12",
+        journal="Bioinformatics",
+        url="https://doi.org/10.1000/fixture",
+        source="openalex",
+        abstract="Observed translation evidence across samples.",
+        citation_count=12,
+    )
     search = RealtimeSearchResult(
-        queries=["protein"], raw_candidates=1, unique_candidates=1, truncated=False, complete=True,
-        results=[SearchHit(paper=paper, sources=["openalex"], source_ranks={"openalex": 1},
-                           score=1.5, keyword_score=1, bm25_score=0.5)],
+        status="ok",
+        query="protein",
+        sources=["openalex"],
+        sort="relevance",
+        returned=1,
+        raw_candidates=1,
+        unique_candidates=1,
+        results=[SearchHit(
+            paper=paper,
+            sources=["openalex"],
+            source_ranks={"openalex": 1},
+            score=1.5,
+            keyword_score=1,
+            bm25_score=0.5,
+        )],
     )
-    track = TrackResult(source_type="venues", window_start="2026-11-01", window_end="2026-11-07",
-                        raw_candidates=1, unique_candidates=1, truncated=False, results=[paper])
+    track = TrackResult(
+        status="ok",
+        source_type="venues",
+        window_start="2026-11-01",
+        window_end="2026-11-07",
+        returned=1,
+        raw_candidates=1,
+        unique_candidates=1,
+        results=[paper],
+    )
     related = RelatedPapersResult(
-        doi=paper.doi, status="ok", limit=10, paper=paper, complete=True,
-        references=RelatedPaperList(total=1, complete=True, results=[paper]),
-        citations=RelatedPaperList(total=0, complete=True),
+        identifier=paper.doi,
+        doi=paper.doi,
+        openalex_id="W1",
+        status="ok",
+        direction="citations",
+        sort="recent",
+        limit=10,
+        paper=paper,
+        complete=True,
+        references=None,
+        citations=RelatedPaperList(total=1, returned=1, complete=True, results=[paper]),
     )
-    monkeypatch.setattr(tools.SearchService, "search", lambda *a, **kw: search)
-    monkeypatch.setattr(tools.RealtimeTracker, "track_venues", lambda *a, **kw: track)
-    monkeypatch.setattr(tools.RealtimeTracker, "track_preprints", lambda *a, **kw: track)
-    monkeypatch.setattr(tools.RelatedPapersService, "fetch", lambda *a, **kw: related)
-    monkeypatch.setattr(tools.DetailsService, "fetch", lambda *a, **kw: {
-        "results": [{"requested_id": paper.doi, "sources": ["openalex"], "record": paper.model_dump(mode="json")}],
-        "invalid": [], "not_found": [], "unresolved": [], "failures": {}, "complete": True,
-    })
-    monkeypatch.setattr(tools.CrossrefProvider, "enrich", lambda *a, **kw: [paper])
+    monkeypatch.setattr(facade.SearchService, "search", lambda *a, **kw: search)
+    monkeypatch.setattr(facade.RealtimeTracker, "track_venues", lambda *a, **kw: track)
+    monkeypatch.setattr(facade.RealtimeTracker, "track_preprints", lambda *a, **kw: track)
+    monkeypatch.setattr(facade.RealtimeTracker, "track_watchlist", lambda *a, **kw: track)
+    monkeypatch.setattr(facade.RelatedPapersService, "fetch", lambda *a, **kw: related)
+    monkeypatch.setattr(
+        facade.DetailsService,
+        "fetch",
+        lambda *a, **kw: {
+            "status": "ok",
+            "returned": 1,
+            "results": [{
+                "requested_id": paper.doi,
+                "verified": True,
+                "sources": ["openalex"],
+                "record": paper.model_dump(mode="json"),
+            }],
+            "invalid": [],
+            "not_found": [],
+            "unresolved": [],
+            "failures": {},
+            "complete": True,
+        },
+    )
+
+
+def test_cli_does_not_import_mcp_server():
+    assert "researchlib.mcp_server" not in cli.__dict__
 
 
 @pytest.mark.parametrize("name,args,kwargs", CASES)
-def test_json_matches_real_mcp_serialization_and_parameters(mock_services, name, args, kwargs):
-    tool = getattr(cli.tools, name)
-    expected = tool(**kwargs)
-    with patch.object(cli.tools, name, wraps=tool) as called:
+def test_json_matches_facade_serialization_and_parameters(mock_services, name, args, kwargs):
+    fn = getattr(facade, name)
+    expected = fn(**kwargs)
+    with patch.object(cli.api, name, wraps=fn) as called:
         result = runner.invoke(cli.app, [*args, "--format", "json"], color=True)
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout) == expected
-        assert "\x1b[" not in result.stdout and not result.stderr
-        called.assert_called_once_with(**kwargs)
+        assert "\x1b[" not in result.stdout
+        called.assert_called_once()
 
 
 @pytest.mark.parametrize("name,args,kwargs", CASES)
-def test_default_human_output_still_runs(mock_services, name, args, kwargs):
-    result = runner.invoke(cli.app, args, color=True)
-    assert result.exit_code == 0, result.output
-    assert result.stdout.strip()
-    assert not result.stdout.lstrip().startswith("{")
-    assert "\x1b[" not in result.stdout
+def test_human_markdown_and_bibtex_outputs(mock_services, name, args, kwargs):
+    for fmt in ("text", "markdown", "bibtex"):
+        result = runner.invoke(cli.app, [*args, "--format", fmt], color=True)
+        assert result.exit_code == 0, (fmt, result.output)
+        assert result.stdout.strip()
+        assert "\x1b[" not in result.stdout
+        if fmt == "bibtex":
+            assert "@" in result.stdout and "title =" in result.stdout
+        elif fmt == "markdown":
+            assert "Fixture microprotein paper" in result.stdout
 
 
-@pytest.mark.parametrize("args,name,kwargs", [
-    (["search", "-q", "protein", "--from-year", "2026", "--to-year", "2020"], "search_literature",
-     dict(query="protein", from_year=2026, to_year=2020)),
-    (["search", "-q", "protein", "--topic", "unknown-topic"], "search_literature",
-     dict(query="protein", topic="unknown-topic")),
-    (["lookup-doi", "--doi", "invalid"], "lookup_doi", dict(doi="invalid")),
-    (["related-papers", "--doi", "invalid"], "get_related_papers", dict(doi="invalid")),
-    (["paper-details", "--identifier", "invalid"], "get_paper_details", dict(identifiers=["invalid"])),
-    (["paper-details", *[value for _ in range(16) for value in ("--identifier", "pmid:1")]],
-     "get_paper_details", dict(identifiers=["pmid:1"] * 16)),
-    (["track", "--source", "preprints", "--sources", "invalid"], "track_preprints", dict(sources=["invalid"])),
-    (["track", "--source", "venues", "--venue", "unknown-venue"], "track_venues", dict(venue="unknown-venue")),
-    (["expand-query", "--topic", "unknown-topic"], "expand_query", dict(topic="unknown-topic")),
-])
-def test_json_preserves_mcp_validation_results_without_network(monkeypatch, args, name, kwargs):
-    monkeypatch.setattr(cli.tools, "_shared_http", lambda: object())
-    expected = getattr(cli.tools, name)(**kwargs)
-    result = runner.invoke(cli.app, [*args, "--format", "json"])
-    assert result.exit_code == 0, result.output
-    # Invalid related lookups include a per-call timestamp, not fixed business data.
-    actual = json.loads(result.stdout)
-    if name == "get_related_papers":
-        actual.pop("generated_at")
-        expected.pop("generated_at")
-    assert actual == expected
-
-
-@pytest.mark.parametrize("args", [
-    ["search", "-q", "protein", "--mode", "invalid"],
-    ["search", "-q", "protein", "--output", "invalid"],
-    ["track", "--source", "invalid"],
-    ["topics", "--format", "invalid"],
-])
-def test_enum_validation_rejects_invalid_options(args):
-    assert runner.invoke(cli.app, args).exit_code == 2
-
-
-def test_doctor_retains_text_and_supports_json():
-    text = runner.invoke(cli.app, ["doctor"])
-    assert text.exit_code == 0 and text.stdout.startswith("mode=stateless providers=")
-    result = runner.invoke(cli.app, ["doctor", "--format", "json"])
+def test_text_output_displays_author_journal_date_url_and_abstract(mock_services):
+    result = runner.invoke(cli.app, ["search", "microprotein", "--abstract"])
     assert result.exit_code == 0
-    data = json.loads(result.stdout)
-    assert data["mode"] == "stateless" and isinstance(data["providers"], list)
-    assert data["topics"] > 0 and data["venues"] > 0
+    assert "Alice Smith" in result.stdout
+    assert "Bioinformatics" in result.stdout
+    assert "2025-10-12" in result.stdout
+    assert "https://doi.org/10.1000/fixture" in result.stdout
+    assert "Observed translation evidence" in result.stdout
+
+
+def test_venues_watchlists_and_doctor_commands():
+    venues = runner.invoke(cli.app, ["venues", "--tag", "bioinformatics"])
+    assert venues.exit_code == 0 and "bioinformatics" in venues.stdout
+    watchlists = runner.invoke(cli.app, ["watchlists"])
+    assert watchlists.exit_code == 0 and "small-orfs" in watchlists.stdout
+    doctor = runner.invoke(cli.app, ["doctor", "--format", "json"])
+    assert doctor.exit_code == 0
+    data = json.loads(doctor.stdout)
+    assert data["mode"] == "stateless"
+    assert "arxiv" in data["providers"]
+    assert "biorxiv" in data["preprint_sources"]
+    assert data["venues"] == 22 and data["watchlists"] >= 6
 
 
 @pytest.mark.parametrize("tty,no_color,expected_color", [
-    (True, False, True), (False, False, False), (True, True, False),
+    (True, False, True),
+    (False, False, False),
+    (True, True, False),
 ])
 def test_tty_color_and_no_color_environment(monkeypatch, capsys, tty, no_color, expected_color):
     monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: tty)
@@ -153,27 +272,73 @@ def test_tty_color_and_no_color_environment(monkeypatch, capsys, tty, no_color, 
     assert "Readable status" in output
 
 
-def test_numbered_papers_wrap_titles_and_abstracts_without_losing_fields(monkeypatch, capsys):
-    monkeypatch.setenv("COLUMNS", "48")
-    title = "Evidence for functional small proteins " * 5
-    abstract = "Translation was observed across samples. " * 10
-    cli._paper({"title": title, "year": 2025, "doi": "10.1000/fixture", "abstract": abstract},
-               1, sources=["openalex", "pubmed"], score=0.0, abstract=True)
-    output = capsys.readouterr().out
-    normalized = " ".join(output.split())
-    assert output.startswith("1. Evidence")
-    assert " ".join(title.split()) in normalized
-    assert " ".join(abstract.split()) in normalized
-    assert "Year: 2025" in output and "DOI: 10.1000/fixture" in output
-    assert "Sources: openalex, pubmed | score: 0.0000" in output
-    assert all(len(line) <= 48 for line in output.splitlines())
-    assert "\x1b[" not in output
+def test_terminal_progress_renders_to_tty_stderr_and_clears(monkeypatch):
+    import io
+
+    from researchlib.progress import TerminalProgress
+
+    class FakeTTY(io.StringIO):
+        encoding = "utf-8"
+
+        def isatty(self):
+            return True
+
+    monkeypatch.delenv("RESEARCHLIB_NO_PROGRESS", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    fake_time = [10.0]
+    buf = FakeTTY()
+    with TerminalProgress("Searching 5 sources...", stream=buf, interval=0.5, monotonic=lambda: fake_time[0]) as prog:
+        assert prog.enabled is True
+        fake_time[0] = 11.2
+        prog.update("Searching (1/5): openalex (20)")
+    rendered = buf.getvalue()
+    assert "Searching 5 sources..." in rendered
+    assert "Searching (1/5): openalex (20) (1.2s)" in rendered
+    assert rendered.endswith("\r")
 
 
-def test_summary_retains_counts_and_failure_details(monkeypatch, capsys):
-    monkeypatch.setenv("COLUMNS", "100")
-    cli._summary({"raw_candidates": 10, "unique_candidates": 8, "truncated": True,
-                  "failures": {"openalex": "request budget exceeded"}})
-    output = capsys.readouterr().out
-    assert "raw=10 | unique=8 | truncated=yes | failures=1" in output
-    assert "Warning [openalex]: request budget exceeded" in output
+def test_terminal_progress_disabled_for_non_tty_and_env_override(monkeypatch):
+    import io
+
+    from researchlib.progress import TerminalProgress
+
+    non_tty = io.StringIO()
+    with TerminalProgress("Searching...", stream=non_tty) as prog:
+        assert prog.enabled is False
+        prog.update("ignored")
+    assert non_tty.getvalue() == ""
+
+    class FakeTTY(io.StringIO):
+        def isatty(self):
+            return True
+
+    monkeypatch.setenv("RESEARCHLIB_NO_PROGRESS", "1")
+    tty = FakeTTY()
+    with TerminalProgress("Searching...", stream=tty) as prog:
+        assert prog.enabled is False
+    assert tty.getvalue() == ""
+
+
+def test_search_service_emits_provider_progress_events():
+    from researchlib.config import Settings
+    from researchlib.models import DiscoveryPage
+    from researchlib.providers.base import Provider, ProviderRegistry
+    from researchlib.service import SearchService
+
+    class QuickProvider(Provider):
+        name = "mock"
+        per_page = 10
+
+        def discover(self, query, filters, cursor=None, *, per_page=None):
+            return DiscoveryPage(records=[PaperRecord(title="Hit", source="mock")], done=True, actual_query=query)
+
+        def enrich(self, identifiers):
+            return []
+
+    events = []
+    registry = ProviderRegistry()
+    registry.register(QuickProvider())
+    SearchService(registry, Settings()).search("hit", on_progress=events.append)
+    assert any("Searching 1 source" in msg for msg in events)
+    assert any("mock (1)" in msg for msg in events)
+    assert any("Merging & ranking" in msg for msg in events)

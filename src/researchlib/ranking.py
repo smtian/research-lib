@@ -1,4 +1,4 @@
-"""Local, explainable candidate ranking; citations are never used as relevance."""
+"""Local, explainable candidate ranking; citations never implicitly boost relevance."""
 from __future__ import annotations
 
 import math
@@ -6,8 +6,8 @@ import re
 from collections import Counter
 
 from .merge import MergedRecord
-from .query import positive_query
 from .models import SearchHit
+from .query import positive_query
 
 _TOKEN = re.compile(r"[\w-]{2,}", re.UNICODE)
 _STOP = {"and", "or", "not", "all", "to", "the", "of", "in", "for", "with"}
@@ -45,11 +45,39 @@ def rank_records(records: list[MergedRecord], queries: list[str]) -> list[Search
             bm25 += inverse * tf * 2.2 / denominator
         ranks = item.query_ranks or item.source_ranks
         rrf = sum(1 / (60 + rank) for rank in ranks.values())
-        # Bounded lexical contributions keep a flood of synonyms from dominating.
         lexical = keyword / max(3 * len(terms), 1)
         score = 0.5 * lexical + 0.35 * bm25 / (bm25 + 5) + 0.15 * min(rrf * 60, 1)
         hits.append(SearchHit(
-            paper=item.paper, sources=sorted(item.sources), source_ranks=item.source_ranks,
-            score=round(score, 6), keyword_score=float(keyword), bm25_score=round(bm25, 6),
+            paper=item.paper,
+            sources=sorted(item.sources),
+            source_ranks=item.source_ranks,
+            score=round(score, 6),
+            keyword_score=float(keyword),
+            bm25_score=round(bm25, 6),
         ))
     return sorted(hits, key=lambda hit: (-hit.score, hit.paper.title.casefold()))
+
+
+def sort_hits(hits: list[SearchHit], sort: str = "relevance") -> list[SearchHit]:
+    if sort == "relevance":
+        return hits
+    if sort == "recent":
+        return sorted(
+            hits,
+            key=lambda hit: (
+                hit.paper.published_date or (f"{hit.paper.year:04d}" if hit.paper.year else ""),
+                hit.score,
+                hit.paper.title.casefold(),
+            ),
+            reverse=True,
+        )
+    if sort == "citations":
+        return sorted(
+            hits,
+            key=lambda hit: (
+                hit.paper.citation_count if hit.paper.citation_count is not None else -1,
+                hit.score,
+            ),
+            reverse=True,
+        )
+    raise ValueError(f"unsupported sort: {sort}")

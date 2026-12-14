@@ -6,20 +6,34 @@ They are *not* a substitute for the real SDK client test in test_mcp_server.py.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
 
 import pytest
 
-from researchlib.models import Author, PaperRecord, RealtimeSearchResult, SearchHit, TrackResult
+from researchlib import app as facade
+from researchlib.models import (
+    Author,
+    PaperRecord,
+    RealtimeSearchResult,
+    RelatedPaperList,
+    RelatedPapersResult,
+    SearchHit,
+    TrackResult,
+)
 from researchlib.related import RelatedPapersService
 
 MODULE_FILE = Path(__file__).resolve().parents[1] / "src/researchlib/mcp_server.py"
 EXPECTED_TOOLS = {
-    "search_literature", "get_paper_details", "lookup_doi", "track_venues",
-    "track_preprints", "list_topics", "expand_query", "list_venues",
+    "search_papers",
+    "get_papers",
     "get_related_papers",
+    "track_venues",
+    "track_preprints",
+    "track_watchlist",
+    "list_config",
 }
 
 
@@ -58,19 +72,38 @@ def server_module(monkeypatch):
 @pytest.fixture
 def search_result():
     paper = PaperRecord(
-        title="Microprotein coding potential study", year=2025,
+        title="Microprotein coding potential study",
+        year=2025,
+        published_date="2025-08-12",
         authors=[Author(name="First Author"), Author(name="Other Author")],
-        doi="10.1000/microprotein", abstract="This abstract is deliberately private to full output.",
-        journal="Journal of Example Biology", source="pubmed", pmid="12345",
-        url="https://example.org/paper", query_ranks={"pubmed:q1": 1},
+        doi="10.1000/microprotein",
+        abstract="This abstract is deliberately private to full output.",
+        journal="Journal of Example Biology",
+        source="pubmed",
+        pmid="12345",
+        citation_count=17,
+        url="https://example.org/paper",
+        query_ranks={"pubmed:q1": 1},
     )
     return RealtimeSearchResult(
-        queries=["microprotein"], raw_candidates=3, unique_candidates=1,
-        candidates_truncated=False, display_truncated=True, truncated=True,
-        complete=True, failures={},
+        status="ok",
+        query="microprotein",
+        sources=["pubmed", "europe_pmc"],
+        sort="relevance",
+        returned=1,
+        raw_candidates=3,
+        unique_candidates=1,
+        candidates_truncated=False,
+        display_truncated=True,
+        has_more=True,
+        failures={},
         results=[SearchHit(
-            paper=paper, sources=["pubmed", "europe_pmc"], source_ranks={"pubmed:q1": 1},
-            score=3.1, keyword_score=1, bm25_score=2.1,
+            paper=paper,
+            sources=["pubmed", "europe_pmc"],
+            source_ranks={"pubmed:q1": 1},
+            score=3.1,
+            keyword_score=1,
+            bm25_score=2.1,
         )],
     )
 
@@ -78,36 +111,43 @@ def search_result():
 @pytest.fixture
 def track_result(search_result):
     return TrackResult(
-        source_type="preprints", window_start="2026-11-01", window_end="2026-11-12",
-        raw_candidates=2, unique_candidates=1, truncated=True,
-        failures={"biorxiv": "rate limit"}, next_cursors={"arxiv": "next"},
+        status="partial",
+        source_type="preprints",
+        window_start="2026-11-01",
+        window_end="2026-11-12",
+        returned=1,
+        raw_candidates=2,
+        unique_candidates=1,
+        has_more=True,
+        failures={"biorxiv": "rate limit"},
         results=[search_result.results[0].paper],
     )
 
 
 def test_exact_tool_registration_contract(server_module):
     assert set(server_module.mcp.registered) == EXPECTED_TOOLS
-    assert len(server_module.mcp.registered) == 9
+    assert len(server_module.mcp.registered) == 7
 
 
-def test_default_compact_search_excludes_abstract_and_large_fields(server_module, search_result):
-    compact = server_module._search_payload(search_result, "compact")
+def test_default_compact_search_excludes_abstract_and_nulls(server_module, search_result):
+    compact = facade._search_payload(search_result, "compact")
     row = compact["results"][0]
     assert row["id"] == "10.1000/microprotein"
     assert row["title"] == "Microprotein coding potential study"
     assert row["first_author"] == "First Author"
+    assert row["citation_count"] == 17
     assert row["abstract_available"] is True
     assert row["sources"] == ["pubmed", "europe_pmc"]
     assert row["score"] == 3.1
+    assert all(v is not None for v in row.values())
     assert not set(row) & {"abstract", "authors", "paper", "raw", "field_sources", "source_ranks"}
-    assert compact["complete"] is True
-    assert compact["display_truncated"] is True
-    assert compact["candidates_truncated"] is False
+    assert compact["status"] == "ok"
+    assert compact["has_more"] is True
     assert "abstract is deliberately private" not in str(compact)
 
 
 def test_full_search_keeps_nested_abstract_and_rank_components(server_module, search_result):
-    full = server_module._search_payload(search_result, "full")
+    full = facade._search_payload(search_result, "full")
     hit = full["results"][0]
     assert hit["paper"]["abstract"].startswith("This abstract")
     assert len(hit["paper"]["authors"]) == 2
@@ -115,116 +155,108 @@ def test_full_search_keeps_nested_abstract_and_rank_components(server_module, se
     assert hit["bm25_score"] == 2.1
 
 
-def test_tracking_compact_and_full_preserve_coverage(server_module, track_result):
-    compact = server_module._track_payload(track_result, "compact")
-    assert compact["results"][0]["abstract_available"] is True
-    assert "abstract" not in compact["results"][0]
-    assert compact["next_cursors"] == {"arxiv": "next"}
-    assert compact["failures"] == {"biorxiv": "rate limit"}
-    assert "complete" not in compact
-    full = server_module._track_payload(track_result, "full")
-    assert full["results"][0]["abstract"].startswith("This abstract")
-
-
-def test_search_public_tool_routes_mode_limit_and_year_filters(server_module, search_result, monkeypatch):
+def test_search_public_tool_routes_filters_sources_and_sort(server_module, search_result, monkeypatch):
     captured = {}
 
-    def fake_search(self, queries, **kwargs):
+    def fake_search(self, query, **kwargs):
         captured.update(kwargs)
-        captured["queries"] = queries
+        captured["query"] = query
         return search_result
 
-    monkeypatch.setattr(server_module.SearchService, "search", fake_search)
-    monkeypatch.setattr(server_module, "_shared_http", lambda: object())
-    response = server_module.search_literature(
-        "microprotein", mode="deep", limit=150, from_year=2020, to_year=2026
+    monkeypatch.setattr(facade.SearchService, "search", fake_search)
+    monkeypatch.setattr(facade, "_shared_http", lambda: object())
+    response = server_module.search_papers(
+        "microprotein",
+        sources=["openalex", "pubmed"],
+        mode="deep",
+        sort="recent",
+        limit=150,
+        from_year=2020,
+        to_year=2026,
+        author="Jane Doe",
+        include_preprints=False,
     )
+    assert captured["query"] == "microprotein"
     assert captured["mode"] == "deep"
+    assert captured["sort"] == "recent"
     assert captured["result_limit"] == 100
     assert captured["filters"].from_year == 2020
     assert captured["filters"].to_year == 2026
+    assert captured["filters"].author == "Jane Doe"
+    assert captured["filters"].include_preprints is False
     assert response["results"][0]["abstract_available"] is True
     assert "abstract" not in response["results"][0]
 
 
-def test_search_rejects_unknown_topic_and_backward_years(server_module, monkeypatch):
-    assert "unknown topic" in server_module.search_literature("microprotein", topic="not-a-topic")["error"]
-    assert "from_year" in server_module.search_literature("microprotein", from_year=2025, to_year=2020)["error"]
+def test_search_rejects_bad_years_dates_and_sources(server_module):
+    assert "from_year" in server_module.search_papers("microprotein", from_year=2025, to_year=2020)["error"]
+    assert "from_date" in server_module.search_papers("microprotein", from_date="2026-12-10", to_date="2026-12-01")["error"]
+    assert "unsupported search source" in server_module.search_papers("microprotein", sources=["bogus"])["error"]
 
 
-def test_details_tool_passes_identifiers_without_hidden_persistence(server_module, monkeypatch):
-    captured = []
+def test_get_papers_routes_identifiers_and_output(server_module, monkeypatch):
+    captured = {}
 
-    def fake_fetch(self, identifiers):
-        captured.extend(identifiers)
-        return {"results": [], "invalid": [], "not_found": identifiers, "failures": {}, "complete": False}
+    def fake_fetch(self, identifiers, *, output="full"):
+        captured["identifiers"] = identifiers
+        captured["output"] = output
+        return {"status": "not_found", "results": [], "invalid": [], "not_found": identifiers, "unresolved": [], "failures": {}, "complete": False}
 
-    monkeypatch.setattr(server_module.DetailsService, "fetch", fake_fetch)
-    monkeypatch.setattr(server_module, "_shared_http", lambda: object())
-    result = server_module.get_paper_details(["pmid:12345", "openalex:W123"])
-    assert captured == ["pmid:12345", "openalex:W123"]
-    assert result["not_found"] == captured
-    assert result["complete"] is False
-
-
-def test_invalid_doi_status_without_network(server_module):
-    result = server_module.lookup_doi("not a DOI")
-    assert result["verified"] is False
-    assert result["status"] == "invalid"
+    monkeypatch.setattr(facade.DetailsService, "fetch", fake_fetch)
+    monkeypatch.setattr(facade, "_shared_http", lambda: object())
+    result = server_module.get_papers(["pmid:12345", "openalex:W123"], output="compact")
+    assert captured == {"identifiers": ["pmid:12345", "openalex:W123"], "output": "compact"}
+    assert result["not_found"] == ["pmid:12345", "openalex:W123"]
 
 
-def test_related_papers_compact_full_and_limit_routing(server_module, monkeypatch):
-    import json
-
-    from researchlib.models import RelatedPaperList, RelatedPapersResult
-
+def test_related_papers_compact_full_and_direction_routing(server_module, monkeypatch):
     captured = []
     paper = PaperRecord(
-        title="Example citation", doi="10.1000/example", openalex_id="W1",
-        source="openalex", citation_count=42, abstract="Evidence " * 1000,
-        url="https://openalex.org/W1", authors=[Author(name="Author") for _ in range(30)],
+        title="Example citation",
+        doi="10.1000/example",
+        openalex_id="W1",
+        source="openalex",
+        citation_count=42,
+        abstract="Evidence " * 1000,
+        url="https://openalex.org/W1",
+        authors=[Author(name="Author") for _ in range(30)],
         raw={"private": "raw payload"},
     )
     fixture = RelatedPapersResult(
-        doi="10.1000/example", status="ok", limit=100, paper=paper, complete=True,
-        references=RelatedPaperList(results=[paper], total=1, complete=True),
-        citations=RelatedPaperList(results=[paper], total=1, complete=True),
+        identifier="10.1000/example",
+        doi="10.1000/example",
+        openalex_id="W1",
+        status="ok",
+        direction="citations",
+        sort="recent",
+        limit=100,
+        paper=paper,
+        complete=True,
+        references=None,
+        citations=RelatedPaperList(results=[paper], total=1, returned=1, complete=True),
     )
 
-    def fetch(self, doi, limit):
-        captured.append((doi, limit))
+    def fetch(self, identifier, **kwargs):
+        captured.append((identifier, kwargs))
         return fixture
 
     monkeypatch.setattr(RelatedPapersService, "fetch", fetch)
-    monkeypatch.setattr(server_module, "_shared_http", lambda: object())
-    compact = server_module.get_related_papers("10.1000/example", limit=150)
-    full = server_module.get_related_papers("10.1000/example", output="full")
-    assert captured == [("10.1000/example", 150), ("10.1000/example", 10)]
-    for row in (compact["paper"], compact["references"]["results"][0], compact["citations"]["results"][0]):
-        assert row["citation_count"] == 42
-        assert row["sources"] == ["openalex"]
-        assert row["abstract_available"] is True
-        assert row["openalex_id"] == "W1"
-        assert row["url"] == "https://openalex.org/W1"
-        assert not set(row) & {"abstract", "authors", "raw"}
-    assert full["references"]["results"][0]["abstract"] == paper.abstract
-    assert full["references"]["results"][0]["citation_count"] == 42
-    assert "raw payload" not in json.dumps(full)
+    monkeypatch.setattr(facade, "_shared_http", lambda: object())
+    compact = server_module.get_related_papers("10.1000/example", direction="citations", sort="recent", limit=150)
+    full = server_module.get_related_papers("10.1000/example", direction="citations", sort="recent", output="full")
+    assert captured[0][1]["direction"] == "citations"
+    assert captured[0][1]["sort"] == "recent"
+    assert compact["references"] is None
+    assert compact["citations"]["results"][0]["citation_count"] == 42
+    assert "abstract" not in compact["citations"]["results"][0]
+    assert full["citations"]["results"][0]["abstract"] == paper.abstract
     assert len(json.dumps(compact)) < len(json.dumps(full)) / 3
-    assert compact["complete"] is True
 
 
-def test_preprint_public_tool_preserves_sources_and_output_option(server_module, track_result, monkeypatch):
-    captured = {}
-
-    def fake_track(self, **kwargs):
-        captured.update(kwargs)
-        return track_result
-
-    monkeypatch.setattr(server_module.RealtimeTracker, "track_preprints", fake_track)
-    monkeypatch.setattr(server_module, "_shared_http", lambda: object())
-    result = server_module.track_preprints(days=7, sources=["arxiv"], limit=10, output="compact")
-    assert captured["sources"] == ["arxiv"]
-    assert "abstract" not in result["results"][0]
-    assert result["truncated"] is True
-    assert "biorxiv" in result["failures"]
+def test_list_config_and_watchlist_validation(server_module):
+    cfg = server_module.list_config()
+    assert "venues" in cfg and "venue_tags" in cfg and "watchlists" in cfg and "search_providers" in cfg
+    assert "arxiv" in cfg["search_providers"]
+    assert "biorxiv" in cfg["preprint_sources"]
+    err = server_module.track_watchlist("nonexistent-watchlist")
+    assert "unknown watchlist" in err["error"]

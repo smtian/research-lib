@@ -5,17 +5,25 @@ import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-from .config import ProviderSettings, Settings
+from .config import DEFAULT_PROVIDERS, ProviderSettings, Settings
 from .http import HTTPClient
 from .merge import merge_records
 from .models import PaperRecord, RealtimeSearchResult, SearchFilters
+from .progress import ProgressCallback, emit_progress
 from .providers import CrossrefProvider, EuropePMCProvider, OpenAlexProvider, ProviderRegistry, PubMedProvider
 from .providers.arxiv import ArxivProvider
 from .query import plain_variants
-from .ranking import rank_records
+from .ranking import rank_records, sort_hits
+
+SUPPORTED_SEARCH_SOURCES = set(DEFAULT_PROVIDERS)
 
 
-def build_registry(settings: Settings, http: HTTPClient) -> ProviderRegistry:
+def build_registry(
+    settings: Settings,
+    http: HTTPClient,
+    *,
+    sources: list[str] | None = None,
+) -> ProviderRegistry:
     registry = ProviderRegistry()
     constructors = {
         "openalex": lambda cfg: OpenAlexProvider(http, cfg.per_page, cfg.semantic_search),
@@ -24,11 +32,23 @@ def build_registry(settings: Settings, http: HTTPClient) -> ProviderRegistry:
         "crossref": lambda cfg: CrossrefProvider(http, cfg.per_page),
         "arxiv": lambda cfg: ArxivProvider(http, min(cfg.per_page, 100), settings.tracking.arxiv_min_interval),
     }
-    for name, constructor in constructors.items():
-        default = ProviderSettings(enabled=True)  # enables arXiv without a config migration
-        config = settings.providers.get(name, default)
-        if config.enabled:
-            registry.register(constructor(config))
+    if sources is not None:
+        normalized = list(dict.fromkeys(s.strip().lower() for s in sources if s.strip()))
+        invalid = set(normalized) - SUPPORTED_SEARCH_SOURCES
+        if invalid:
+            raise ValueError(
+                f"unsupported search source(s): {', '.join(sorted(invalid))}; "
+                f"available: {', '.join(DEFAULT_PROVIDERS)}"
+            )
+        selected = normalized
+    else:
+        selected = [
+            name for name in DEFAULT_PROVIDERS
+            if settings.providers.get(name, ProviderSettings(enabled=True)).enabled
+        ]
+    for name in selected:
+        config = settings.providers.get(name, ProviderSettings(enabled=True))
+        registry.register(constructors[name](config))
     return registry
 
 
@@ -39,22 +59,71 @@ class ProviderResult:
     truncated: bool = False
 
 
+def _matches_filters(record: PaperRecord, filters: SearchFilters) -> bool:
+    if filters.from_year or filters.to_year:
+        if record.year is None:
+            return False
+        if filters.from_year and record.year < filters.from_year:
+            return False
+        if filters.to_year and record.year > filters.to_year:
+            return False
+    if filters.start_date or filters.end_date:
+        rec_date = record.published_date or (f"{record.year:04d}-01-01" if record.year else None)
+        if not rec_date:
+            return False
+        if filters.start_date and len(rec_date) >= 10 and rec_date[:10] < filters.start_date:
+            return False
+        if filters.end_date and len(rec_date) >= 10 and rec_date[:10] > filters.end_date:
+            return False
+        if filters.start_date and len(rec_date) < 10 and rec_date[:4] < filters.start_date[:4]:
+            return False
+        if filters.end_date and len(rec_date) < 10 and rec_date[:4] > filters.end_date[:4]:
+            return False
+    if not filters.include_preprints:
+        if record.publication_status == "preprint" or record.document_type == "preprint":
+            return False
+    if filters.author:
+        needle = filters.author.strip().casefold()
+        if record.authors and not any(needle in a.name.casefold() for a in record.authors):
+            return False
+    if filters.effective_venues and not filters.venue_issns and record.source in {"openalex", "crossref"}:
+        if not record.journal:
+            return False
+        journal_cf = record.journal.casefold()
+        wanted = [v.strip().casefold() for v in filters.effective_venues if v.strip().casefold() != "arxiv"]
+        if wanted and not any(journal_cf == w or journal_cf.startswith(w + " (") or w in journal_cf for w in wanted):
+            return False
+    return True
+
+
 class SearchService:
     def __init__(self, registry: ProviderRegistry, settings: Settings):
         self.registry, self.settings = registry, settings
 
     def search(
-        self, queries: list[str], *, mode: str = "quick", result_limit: int = 10,
-        candidate_limit: int | None = None, filters: SearchFilters | None = None,
+        self,
+        query: str | list[str],
+        *,
+        mode: str = "quick",
+        sort: str = "relevance",
+        result_limit: int = 10,
+        candidate_limit: int | None = None,
+        filters: SearchFilters | None = None,
+        on_progress: ProgressCallback | None = None,
     ) -> RealtimeSearchResult:
         if mode not in {"quick", "deep"}:
             raise ValueError("mode must be quick or deep")
-        queries = list(dict.fromkeys(query.strip() for query in queries if query.strip()))
+        if sort not in {"relevance", "recent", "citations"}:
+            raise ValueError("sort must be relevance, recent, or citations")
+        raw_queries = [query] if isinstance(query, str) else list(query)
+        queries = list(dict.fromkeys(q.strip() for q in raw_queries if q.strip()))
         if not queries:
-            raise ValueError("at least one non-empty query is required")
-        filters = filters or SearchFilters()
+            raise ValueError("a non-empty query is required")
+        filters = (filters or SearchFilters()).model_copy(update={"sort": sort})
         if filters.from_year and filters.to_year and filters.from_year > filters.to_year:
             raise ValueError("from_year must be <= to_year")
+        if filters.start_date and filters.end_date and filters.start_date > filters.end_date:
+            raise ValueError("from_date must be <= to_date")
         target = candidate_limit if candidate_limit is not None else (
             self.settings.search.quick_candidate_limit if mode == "quick"
             else self.settings.search.deep_candidate_limit
@@ -63,12 +132,23 @@ class SearchService:
             raise ValueError("candidate_limit must be positive")
         limit = min(max(result_limit, 1), 100)
         providers = self.registry.enabled()
+        if not filters.include_preprints:
+            providers = [p for p in providers if p.name != "arxiv"]
+        if filters.effective_venues and not any(v.strip().casefold() == "arxiv" for v in filters.effective_venues):
+            providers = [p for p in providers if p.name != "arxiv"]
         quota = max(1, math.ceil(target / max(len(providers), 1)))
         collected: list[PaperRecord] = []
         failures: dict[str, str] = {}
         if not providers:
-            failures["configuration"] = "no enabled search providers"
+            failures["configuration"] = "no enabled search providers for the requested filters"
         candidate_truncated = False
+        total_providers = len(providers)
+        if providers:
+            emit_progress(
+                on_progress,
+                f"Searching {total_providers} source(s) ({', '.join(p.name for p in providers)})...",
+            )
+        completed = 0
         with ThreadPoolExecutor(max_workers=min(len(providers), 8) or 1) as executor:
             futures = {
                 executor.submit(self._fetch_provider, provider, queries, quota, filters, mode): provider.name
@@ -76,22 +156,41 @@ class SearchService:
             }
             for future in as_completed(futures):
                 name = futures[future]
+                completed += 1
                 try:
                     found = future.result()
                     collected.extend(found.records)
                     failures.update(found.failures)
                     candidate_truncated = candidate_truncated or found.truncated
+                    note = f"{name} ({len(found.records)})" if not found.failures else f"{name} (partial)"
                 except Exception as exc:
                     failures[name] = f"{type(exc).__name__}: {str(exc)[:240]}"
+                    note = f"{name} (failed)"
+                emit_progress(on_progress, f"Searching ({completed}/{total_providers}): {note}")
+        emit_progress(on_progress, f"Merging & ranking {len(collected)} candidate(s)...")
         merged = merge_records(collected)
-        ranked = rank_records(merged, queries)
+        ranked = sort_hits(rank_records(merged, queries), sort=sort)
         display_truncated = len(ranked) > limit
+        shown = ranked[:limit]
+        if failures and not shown:
+            status = "error"
+        elif failures:
+            status = "partial"
+        else:
+            status = "ok"
         return RealtimeSearchResult(
-            queries=queries, raw_candidates=len(collected), unique_candidates=len(merged),
-            truncated=candidate_truncated or display_truncated,
-            candidates_truncated=candidate_truncated, display_truncated=display_truncated,
-            complete=not candidate_truncated and not failures,
-            failures=failures, results=ranked[:limit],
+            status=status,
+            query=queries[0] if len(queries) == 1 else " | ".join(queries),
+            sources=[p.name for p in providers],
+            sort=sort,
+            returned=len(shown),
+            raw_candidates=len(collected),
+            unique_candidates=len(merged),
+            has_more=candidate_truncated or display_truncated,
+            candidates_truncated=candidate_truncated,
+            display_truncated=display_truncated,
+            failures=failures,
+            results=shown,
         )
 
     def _fetch_provider(
@@ -105,8 +204,7 @@ class SearchService:
         for query_index, query in enumerate(queries):
             if provider.name in {"crossref", "openalex"}:
                 variants = plain_variants(query, max_variants=3 if mode == "quick" else 6)
-                provider_queries.extend((f"q{query_index + 1}v{i + 1}", variant)
-                                        for i, variant in enumerate(variants))
+                provider_queries.extend((f"q{query_index + 1}v{i + 1}", variant) for i, variant in enumerate(variants))
             else:
                 provider_queries.append((f"q{query_index + 1}", query))
         query_quota = max(1, math.ceil(normal_quota / max(len(provider_queries), 1)))
@@ -114,7 +212,6 @@ class SearchService:
             self._fetch_query(provider, query, query_key, query_quota, filters, result)
         if semantic_enabled:
             semantic_filters = filters.model_copy(update={"semantic": True})
-            # Semantic search has a 50-record cap; one broad query avoids wasting API credits.
             self._fetch_query(provider, queries[0], "semantic:q1", semantic_quota, semantic_filters, result)
         return result
 
@@ -125,22 +222,19 @@ class SearchService:
         cursor = None
         examined = 0
         accepted = 0
-        page_size_attr = "per_page" if hasattr(provider, "per_page") else "page_size" if hasattr(provider, "page_size") else None
-        initial_page_size = getattr(provider, page_size_attr) if page_size_attr else None
+        base_page_size = getattr(provider, "per_page", getattr(provider, "page_size", 50))
+        page_size = min(base_page_size, quota)
         try:
-            if page_size_attr:
-                setattr(provider, page_size_attr, min(initial_page_size, quota))
             for _ in range(self.settings.search.max_pages_per_query):
-                page = provider.discover(query, filters, cursor)
+                try:
+                    page = provider.discover(query, filters, cursor, per_page=page_size)
+                except TypeError:
+                    page = provider.discover(query, filters, cursor)
                 examined_before_page = examined
                 for record in page.records:
                     examined += 1
-                    # Enforce the year range even if a remote API silently ignores it.
-                    if filters.from_year or filters.to_year:
-                        if record.year is None or (filters.from_year and record.year < filters.from_year) or (
-                            filters.to_year and record.year > filters.to_year
-                        ):
-                            continue
+                    if not _matches_filters(record, filters):
+                        continue
                     accepted += 1
                     record.source_rank = examined
                     record.query_ranks[f"{provider.name}:{query_key}"] = examined
@@ -150,7 +244,6 @@ class SearchService:
                 if accepted >= quota:
                     if page.next_cursor or len(page.records) > examined - examined_before_page:
                         result.truncated = True
-                    # A filled page may still have undisclosed results; report conservatively.
                     if not page.done:
                         result.truncated = True
                     break
@@ -162,6 +255,3 @@ class SearchService:
                     result.truncated = True
         except Exception as exc:
             result.failures[f"{provider.name}:{query_key}"] = f"{type(exc).__name__}: {str(exc)[:240]}"
-        finally:
-            if page_size_attr:
-                setattr(provider, page_size_attr, initial_page_size)

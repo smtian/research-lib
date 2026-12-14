@@ -1,0 +1,48 @@
+watchlists:
+  protein-language-models:
+    name: Protein Language Models
+    description: Protein foundation models and sequence representation learning.
+    query: '("protein language model" OR "protein language models" OR "protein foundation model") AND ("protein sequence" OR "protein representation" OR ESM)'
+    venue_tags: [bioinformatics, protein-science, methods]
+    preprint_sources: [arxiv, biorxiv]
+    days: 7
+  small-orfs:
+    name: Small ORFs / Microproteins
+    description: Small open reading frames, microproteins, and ribosome profiling.
+    query: '("small ORF" OR sORF OR smORF OR microprotein OR micropeptide OR "small open reading frame") NOT "small cell lung cancer"'
+    venue_tags: [genomics, bioinformatics]
+    preprint_sources: [biorxiv, arxiv]
+    days: 7
+  coding-potential:
+    name: Coding Potential Prediction
+    description: Protein-coding potential prediction and noncoding RNA ORF annotation.
+    query: '("coding potential" OR "protein-coding potential") AND ("noncoding RNA" OR lncRNA OR "ORF prediction" OR "ribosome profiling") NOT "medical coding"'
+    venue_tags: [genomics, bioinformatics]
+    preprint_sources: [biorxiv, arxiv]
+    days: 7
+  microbiome-metagenomics:
+    name: Microbiome & Metagenomics
+    description: Microbiome, shotgun metagenomics, and microbial ecology.
+    query: 'microbiome OR metagenomics OR metagenome OR "microbial community" OR microbiota'
+    venue_tags: [microbiome, genomics]
+    preprint_sources: [biorxiv, medrxiv]
+    days: 7
+  antimicrobial-peptides:
+    name: Antimicrobial Peptides
+    description: Antimicrobial and host defense peptide discovery.
+    query: '("antimicrobial peptide" OR "antimicrobial peptides" OR "host defense peptide" OR bacteriocin) NOT "adenosine monophosphate"'
+    venue_tags: [bioinformatics, medicine]
+    preprint_sources: [biorxiv, medrxiv]
+    days: 7
+  bioinfo-journals:
+    name: Bioinformatics & Methods Journals
+    description: Recent research articles across configured bioinformatics and methods journals.
+    venue_tags: [bioinformatics, methods]
+    days: 7
+  ai-ml-preprints:
+    name: AI/ML Preprints
+    description: Recent foundation model and representation learning preprints on arXiv.
+    query: '"foundation model" OR "representation learning" OR "self-supervised learning"'
+    preprint_sources: [arxiv]
+    categories: [cs.LG, cs.AI, cs.CL]
+    days: 7

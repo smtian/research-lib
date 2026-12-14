@@ -1,4 +1,4 @@
-"""On-demand metadata lookup and failure reporting; zero network calls."""
+"""On-demand metadata lookup and per-identifier failure attribution; zero network calls."""
 from __future__ import annotations
 
 import httpx
@@ -7,8 +7,10 @@ from researchlib.config import HTTPSettings
 from researchlib.details import DetailsService
 from researchlib.http import HTTPClient
 from researchlib.models import PaperRecord
+from researchlib.providers.arxiv import ArxivProvider
 from researchlib.providers.crossref import CrossrefProvider
 from researchlib.providers.europe_pmc import EuropePMCProvider
+from researchlib.providers.openalex import OpenAlexProvider
 from researchlib.providers.pubmed import PubMedProvider
 
 
@@ -28,8 +30,12 @@ def test_details_empty_or_too_many_identifiers():
         client.close()
 
 
-def test_details_merges_provenance_and_prefers_available_abstract(monkeypatch):
+def test_details_doi_queries_openalex_europe_pmc_and_crossref(monkeypatch):
     doi = "10.1000/merge"
+
+    def openalex(self, ids):
+        assert ids == [{"doi": doi}]
+        return [PaperRecord(title="Small proteins", doi=doi, openalex_id="W10", citation_count=42, source="openalex")]
 
     def europe(self, ids):
         assert ids == [{"doi": doi}]
@@ -39,20 +45,22 @@ def test_details_merges_provenance_and_prefers_available_abstract(monkeypatch):
         assert ids == [{"doi": doi}]
         return [PaperRecord(title="Small proteins", doi=doi, source="crossref", journal="Example Journal")]
 
+    monkeypatch.setattr(OpenAlexProvider, "enrich", openalex)
     monkeypatch.setattr(EuropePMCProvider, "enrich", europe)
     monkeypatch.setattr(CrossrefProvider, "enrich", crossref)
     client = _offline_client()
     try:
         original = "https://doi.org/10.1000/MERGE"
         result = DetailsService(client).fetch([original])
-        assert result["complete"] is True
-        assert result["invalid"] == [] and result["not_found"] == []
+        assert result["status"] == "ok" and result["complete"] is True
+        assert result["invalid"] == [] and result["not_found"] == [] and result["unresolved"] == []
         assert result["failures"] == {}
-        assert len(result["results"]) == 1
         paper = result["results"][0]
         assert paper["requested_id"] == original
-        assert paper["sources"] == ["crossref", "europe_pmc"]
+        assert paper["verified"] is True
+        assert paper["sources"] == ["crossref", "europe_pmc", "openalex"]
         assert paper["record"]["abstract"] == "Observed translation evidence"
+        assert paper["record"]["citation_count"] == 42
         assert paper["record"]["doi"] == doi
     finally:
         client.close()
@@ -62,38 +70,44 @@ def test_details_invalid_ids_are_reported_not_guessed():
     client = _offline_client()
     try:
         result = DetailsService(client).fetch(["arbitrary words", "garbage"])
-        assert result == {
-            "results": [], "invalid": ["arbitrary words", "garbage"],
-            "not_found": [], "failures": {}, "complete": False,
-        }
+        assert result["status"] == "invalid"
+        assert result["invalid"] == ["arbitrary words", "garbage"]
+        assert result["results"] == [] and result["complete"] is False
     finally:
         client.close()
 
 
-def test_details_not_found_without_provider_failures(monkeypatch):
+def test_details_per_id_failure_attribution(monkeypatch):
+    """A failure on arXiv must not misclassify an unrelated missing PMID as unresolved."""
     monkeypatch.setattr(PubMedProvider, "enrich", lambda self, ids: [])
+
+    def fail_arxiv(self, ids):
+        raise RuntimeError("arxiv timeout")
+
+    monkeypatch.setattr(ArxivProvider, "enrich", fail_arxiv)
     client = _offline_client()
     try:
-        result = DetailsService(client).fetch(["pmid:999999"])
+        result = DetailsService(client).fetch(["pmid:999999", "2401.12345"])
         assert result["not_found"] == ["pmid:999999"]
-        assert result["unresolved"] == []
-        assert result["failures"] == {}
+        assert result["unresolved"] == ["2401.12345"]
+        assert "arxiv:2401.12345" in result["failures"]
         assert result["complete"] is False
     finally:
         client.close()
 
 
-def test_details_unresolved_during_provider_failure(monkeypatch):
-    def failed(self, ids):
-        raise RuntimeError("simulated upstream outage")
-
-    monkeypatch.setattr(PubMedProvider, "enrich", failed)
+def test_details_compact_output_omits_abstract_and_nulls(monkeypatch):
+    monkeypatch.setattr(
+        PubMedProvider,
+        "enrich",
+        lambda self, ids: [PaperRecord(title="Compact test", pmid="42", abstract="Secret body", source="pubmed")],
+    )
     client = _offline_client()
     try:
-        result = DetailsService(client).fetch(["pmid:999999"])
-        assert result["not_found"] == []
-        assert result["unresolved"] == ["pmid:999999"]
-        assert "simulated upstream outage" in result["failures"]["pubmed:batch"]
-        assert result["complete"] is False
+        result = DetailsService(client).fetch(["pmid:42"], output="compact")
+        rec = result["results"][0]["record"]
+        assert rec["abstract_available"] is True
+        assert "abstract" not in rec
+        assert all(v is not None for v in rec.values())
     finally:
         client.close()

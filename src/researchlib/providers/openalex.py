@@ -1,16 +1,24 @@
 from __future__ import annotations
 
 import os
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
-from typing import Any, Literal
 
 from ..http import HTTPClient
 from ..models import DiscoveryPage, PaperRecord, SearchFilters
 from ..query import plain_query
 from .base import Provider
-from .utils import author_names, normalize_doi, provenance
+from .utils import (
+    author_names,
+    extract_arxiv_id,
+    normalize_doi,
+    normalize_openalex_id,
+    normalize_pmcid,
+    normalize_pmid,
+    provenance,
+)
 
 
 def restore_abstract(index: dict[str, list[int]] | None) -> str | None:
@@ -23,6 +31,12 @@ def restore_abstract(index: dict[str, list[int]] | None) -> str | None:
     return " ".join(word for _, word in positions)
 
 
+OPENALEX_SELECT = (
+    "id,doi,title,display_name,authorships,publication_year,primary_location,"
+    "type,abstract_inverted_index,cited_by_count,open_access,ids,publication_date"
+)
+
+
 class OpenAlexProvider(Provider):
     name = "openalex"
     url = "https://api.openalex.org/works"
@@ -30,38 +44,62 @@ class OpenAlexProvider(Provider):
     def __init__(self, http: HTTPClient, per_page: int = 50, semantic_search: bool = False):
         self.http, self.per_page, self.semantic_search = http, min(per_page, 100), semantic_search
 
-    def discover(self, query: str, filters: SearchFilters, cursor: str | None = None) -> DiscoveryPage:
+    @staticmethod
+    def _request_params() -> dict[str, str]:
+        return {
+            key: value
+            for key, env in (("api_key", "OPENALEX_API_KEY"), ("mailto", "CONTACT_EMAIL"))
+            if (value := os.getenv(env))
+        }
+
+    def discover(
+        self,
+        query: str,
+        filters: SearchFilters,
+        cursor: str | None = None,
+        *,
+        per_page: int | None = None,
+    ) -> DiscoveryPage:
         semantic = filters.semantic
-        per_page = min(self.per_page, 50) if semantic else self.per_page
+        requested_page_size = min(per_page or self.per_page, 100)
+        effective_page_size = min(requested_page_size, 50) if semantic else requested_page_size
         params: dict[str, Any] = {
             "search.semantic" if semantic else "search": plain_query(query),
-            "per-page": per_page,
-            "select": "id,doi,title,display_name,authorships,publication_year,primary_location,type,abstract_inverted_index,cited_by_count,open_access,ids,publication_date",
+            "per-page": effective_page_size,
+            "select": OPENALEX_SELECT,
+            **self._request_params(),
         }
-        key = os.getenv("OPENALEX_API_KEY")
+        key = params.get("api_key")
         if not semantic:
             if key:
                 params["cursor"] = cursor or "*"
             else:
                 params["page"] = int(cursor.removeprefix("p:")) if cursor else 1
+            if filters.sort == "recent":
+                params["sort"] = "publication_date:desc"
+            elif filters.sort == "citations":
+                params["sort"] = "cited_by_count:desc"
         clauses = []
-        if filters.from_year:
-            clauses.append(f"from_publication_date:{filters.from_year}-01-01")
-        if filters.to_year:
-            clauses.append(f"to_publication_date:{filters.to_year}-12-31")
         if semantic:
-            clauses = []
             if filters.from_year:
                 clauses.append(f"publication_year:>{filters.from_year - 1}")
             if filters.to_year:
                 clauses.append(f"publication_year:<{filters.to_year + 1}")
+        else:
+            start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
+            end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
+            if start_date:
+                clauses.append(f"from_publication_date:{start_date}")
+            if end_date:
+                clauses.append(f"to_publication_date:{end_date}")
+            if filters.venue_issns:
+                clauses.append(f"primary_location.source.issn:{'|'.join(filters.venue_issns)}")
+            if filters.author:
+                clauses.append(f"raw_author_name.search:{filters.author}")
+            if not filters.include_preprints:
+                clauses.append("type:!preprint")
         if clauses:
             params["filter"] = ",".join(clauses)
-        email = os.getenv("CONTACT_EMAIL")
-        if email:
-            params["mailto"] = email
-        if key:
-            params["api_key"] = key
         data = self.http.get(self.name, self.url, params=params, min_interval=1.0 if semantic else 0).json()
         records = [self._parse(item, i + 1) for i, item in enumerate(data.get("results", []))]
         meta = data.get("meta") or {}
@@ -73,39 +111,95 @@ class OpenAlexProvider(Provider):
             page_no = int(params["page"])
             total = int(meta.get("count", 0) or 0)
             next_cursor = (
-                f"p:{page_no + 1}" if records and page_no * per_page < min(total, 10000)
+                f"p:{page_no + 1}" if records and page_no * effective_page_size < min(total, 10000)
                 else meta.get("next_cursor") if "count" not in meta else None
             )
-        return DiscoveryPage(records=records, next_cursor=next_cursor, done=not next_cursor, actual_query=params.get("search.semantic") or params.get("search", query))
+        return DiscoveryPage(
+            records=records,
+            next_cursor=next_cursor,
+            done=not next_cursor,
+            actual_query=params.get("search.semantic") or params.get("search", query),
+        )
+
+    def track_venues(
+        self,
+        issns: list[str],
+        start_date: str,
+        end_date: str,
+        *,
+        query: str | None = None,
+        article_types: str = "articles",
+        limit: int = 50,
+    ) -> tuple[list[PaperRecord], int]:
+        """Fetch recent works across multiple ISSNs in a single sorted request."""
+        clauses = [
+            f"primary_location.source.issn:{'|'.join(issns)}",
+            f"from_publication_date:{start_date}",
+            f"to_publication_date:{end_date}",
+        ]
+        if article_types == "articles":
+            clauses.append("type:article")
+        params: dict[str, Any] = {
+            **self._request_params(),
+            "filter": ",".join(clauses),
+            "sort": "publication_date:desc",
+            "per-page": min(max(limit, 1), 100),
+            "page": 1,
+            "select": OPENALEX_SELECT,
+        }
+        if query and query.strip():
+            params["search"] = plain_query(query)
+        data = self.http.get(self.name, self.url, params=params, min_interval=0.1).json()
+        meta = data.get("meta") or {}
+        total = int(meta.get("count", len(data.get("results", []))) or 0)
+        records = [self._parse(item, i + 1) for i, item in enumerate(data.get("results", []))]
+        return records, total
 
     def enrich(self, identifiers: list[dict[str, str]]) -> list[PaperRecord]:
         records = []
         for ids in identifiers:
-            identifier = ids.get("openalex") or ids.get("doi")
-            if not identifier:
+            if ids.get("doi"):
+                found = self.resolve_doi(ids["doi"])
+                if found:
+                    records.append(found)
                 continue
-            suffix = identifier.rsplit("/", 1)[-1]
-            try:
-                item = self.http.get(self.name, f"{self.url}/{suffix}").json()
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 404:
-                    continue
-                raise
-            records.append(self._parse(item, None))
+            if ids.get("openalex"):
+                found = self.resolve_openalex_id(ids["openalex"])
+                if found:
+                    records.append(found)
+                continue
+            if ids.get("pmid"):
+                found = self.resolve_pmid(ids["pmid"])
+                if found:
+                    records.append(found)
         return records
 
-    @staticmethod
-    def _request_params() -> dict[str, str]:
-        return {key: value for key, env in (("api_key", "OPENALEX_API_KEY"),
-                                            ("mailto", "CONTACT_EMAIL"))
-                if (value := os.getenv(env))}
-
     def resolve_doi(self, doi: str) -> PaperRecord | None:
-        """Use the complete DOI, including its prefix and any nested slashes."""
+        """Resolve a complete DOI, preserving its prefix and any nested slashes."""
+        return self._fetch_single(f"{self.url}/https://doi.org/{quote(doi, safe='')}")
+
+    def resolve_openalex_id(self, work_id: str) -> PaperRecord | None:
+        suffix = work_id.rsplit("/", 1)[-1].upper()
+        return self._fetch_single(f"{self.url}/{quote(suffix, safe='')}")
+
+    def resolve_pmid(self, pmid: str) -> PaperRecord | None:
+        return self._fetch_single(f"{self.url}/pmid:{quote(pmid, safe='')}")
+
+    def resolve_identifier(self, scheme: str, value: str) -> PaperRecord | None:
+        if scheme == "doi":
+            return self.resolve_doi(value)
+        if scheme == "openalex":
+            return self.resolve_openalex_id(value)
+        if scheme == "pmid":
+            return self.resolve_pmid(value)
+        if scheme == "arxiv":
+            return self.resolve_doi(f"10.48550/arxiv.{value.lower()}")
+        return None
+
+    def _fetch_single(self, endpoint: str) -> PaperRecord | None:
         try:
             item = self.http.get(
-                self.name, f"{self.url}/https://doi.org/{quote(doi, safe='')}",
-                params=self._request_params(), min_interval=0.1,
+                self.name, endpoint, params=self._request_params(), min_interval=0.1,
             ).json()
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 404:
@@ -114,7 +208,13 @@ class OpenAlexProvider(Provider):
         return self._parse(item, None)
 
     def related_works(
-        self, work_id: str, relation: Literal["references", "citations"], limit: int,
+        self,
+        work_id: str,
+        relation: Literal["references", "citations"],
+        limit: int,
+        *,
+        sort: Literal["citations", "recent"] = "citations",
+        from_year: int | None = None,
     ) -> tuple[list[PaperRecord], int]:
         """Fetch global top N, sorted upstream, without crawling the whole graph.
 
@@ -122,11 +222,18 @@ class OpenAlexProvider(Provider):
         A single page suffices because the public limit is at most 100.
         """
         field = {"references": "cited_by", "citations": "cites"}[relation]
-        params = {**self._request_params(), "filter": f"{field}:{work_id}",
-                  "sort": "cited_by_count:desc", "per_page": min(max(limit, 1), 100),
-                  "page": 1}
+        clauses = [f"{field}:{work_id}"]
+        if from_year is not None:
+            clauses.append(f"from_publication_date:{from_year}-01-01")
+        sort_param = "publication_date:desc" if sort == "recent" else "cited_by_count:desc"
+        params = {
+            **self._request_params(),
+            "filter": ",".join(clauses),
+            "sort": sort_param,
+            "per_page": min(max(limit, 1), 100),
+            "page": 1,
+        }
         data = self.http.get(self.name, self.url, params=params, min_interval=0.1).json()
-        # Missing totals/results are malformed responses, not evidence of no links.
         total = data["meta"]["count"]
         if not isinstance(total, int) or total < 0:
             raise ValueError("invalid OpenAlex result count")
@@ -136,23 +243,51 @@ class OpenAlexProvider(Provider):
         location = item.get("primary_location") or {}
         source = location.get("source") or {}
         oa = item.get("open_access") or {}
+        ids = item.get("ids") or {}
         authors = [
             {"display_name": (a.get("author") or {}).get("display_name"), "orcid": (a.get("author") or {}).get("orcid")}
             for a in item.get("authorships") or []
         ]
         abstract = restore_abstract(item.get("abstract_inverted_index"))
+        doi = normalize_doi(item.get("doi"))
+        pmid = normalize_pmid(ids.get("pmid"))
+        pmcid = normalize_pmcid(ids.get("pmcid"))
+        openalex_id = normalize_openalex_id(item.get("id"))
+        landing_url = location.get("landing_page_url") or item.get("id")
+        arxiv_id = extract_arxiv_id(doi=doi, url=landing_url)
+        doc_type = item.get("type")
+        pub_status = "preprint" if doc_type == "preprint" else ("published" if item.get("publication_date") else None)
         return PaperRecord(
             title=item.get("title") or item.get("display_name") or "[untitled]",
-            authors=author_names(authors), year=item.get("publication_year"),
-            published_date=item.get("publication_date"), journal=source.get("display_name"),
-            document_type=item.get("type"), doi=normalize_doi(item.get("doi")),
-            openalex_id=(item.get("id") or "").rsplit("/", 1)[-1] or None,
-            abstract=abstract, abstract_source=self.name if abstract else None,
-            url=location.get("landing_page_url") or item.get("id"), oa_url=oa.get("oa_url"),
-            publication_status="published" if item.get("publication_date") else None,
-            source=self.name, source_rank=rank, citation_count=item.get("cited_by_count"),
-            field_sources=provenance(self.name, title=item.get("title"), authors=authors,
-                                     year=item.get("publication_year"), journal=source.get("display_name"),
-                                     doi=item.get("doi"), abstract=abstract, oa_url=oa.get("oa_url"),
-                                     citation_count=item.get("cited_by_count")), raw=item,
+            authors=author_names(authors),
+            year=item.get("publication_year"),
+            published_date=item.get("publication_date"),
+            journal=source.get("display_name"),
+            document_type=doc_type,
+            doi=doi,
+            pmid=pmid,
+            pmcid=pmcid,
+            arxiv_id=arxiv_id,
+            openalex_id=openalex_id,
+            abstract=abstract,
+            abstract_source=self.name if abstract else None,
+            url=landing_url,
+            oa_url=oa.get("oa_url"),
+            publication_status=pub_status,
+            source=self.name,
+            source_rank=rank,
+            citation_count=item.get("cited_by_count"),
+            field_sources=provenance(
+                self.name,
+                title=item.get("title"),
+                authors=authors,
+                year=item.get("publication_year"),
+                journal=source.get("display_name"),
+                doi=item.get("doi"),
+                pmid=pmid,
+                abstract=abstract,
+                oa_url=oa.get("oa_url"),
+                citation_count=item.get("cited_by_count"),
+            ),
+            raw=item,
         )

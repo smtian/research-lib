@@ -1,21 +1,147 @@
 from datetime import date
 
-from researchlib.config import Settings
+import httpx
+
+from researchlib.config import load_settings
+from researchlib.http import HTTPClient
 from researchlib.models import DiscoveryPage, PaperRecord
+from researchlib.providers.arxiv import ArxivProvider
+from researchlib.providers.biorxiv import BioRxivProvider
 from researchlib.providers.crossref import CrossrefProvider
+from researchlib.providers.europe_pmc import EuropePMCProvider
+from researchlib.providers.openalex import OpenAlexProvider
 from researchlib.tracking import RealtimeTracker
 
 
-def test_realtime_venue_tracking_has_no_persistent_state(monkeypatch, http_settings):
-    def tracked(self, issn, start_date, end_date, **kwargs):
+def _offline_http(http_settings):
+    return HTTPClient(
+        http_settings,
+        transport=httpx.MockTransport(lambda req: (_ for _ in ()).throw(AssertionError(f"unexpected {req.url}"))),
+        sleep=lambda _: None,
+    )
+
+
+def test_venue_tracking_batches_openalex_and_supplements_crossref(monkeypatch, http_settings):
+    oa_calls = []
+    cr_calls = []
+
+    def oa_track(self, issns, start_date, end_date, **kwargs):
+        oa_calls.append((issns, start_date, end_date, kwargs))
+        return [PaperRecord(title="Tracked OA", doi="10.1/x", published_date="2026-11-11", journal="Bioinformatics", source="openalex", citation_count=5)], 1
+
+    def cr_track(self, issn, start_date, end_date, **kwargs):
+        cr_calls.append((issn, kwargs))
         return DiscoveryPage(
-            records=[PaperRecord(title="Tracked", doi="10.1/x", journal="Bioinformatics", source="crossref")],
-            done=True, actual_query=issn,
+            records=[PaperRecord(title="Tracked OA", doi="10.1/x", published_date="2026-11-11", journal="Bioinformatics", source="crossref")],
+            done=True,
+            actual_query=issn,
         )
-    monkeypatch.setattr(CrossrefProvider, "track_venue", tracked)
-    from researchlib.http import HTTPClient
-    tracker = RealtimeTracker(HTTPClient(http_settings), Settings())
-    result = tracker.track_venues(days=7, venue="bioinformatics", limit=10, today=date(2026, 11, 12))
-    assert result.window_start == "2026-11-06"
-    assert result.raw_candidates == 2 and result.unique_candidates == 1
-    assert result.next_cursors == {}
+
+    monkeypatch.setattr(OpenAlexProvider, "track_venues", oa_track)
+    monkeypatch.setattr(CrossrefProvider, "track_venue", cr_track)
+    http = _offline_http(http_settings)
+    try:
+        tracker = RealtimeTracker(http, load_settings())
+        result = tracker.track_venues(
+            days=7, venues=["bioinformatics"], query="protein", limit=10, today=date(2026, 11, 12)
+        )
+        assert result.status == "ok"
+        assert result.window_start == "2026-11-06" and result.window_end == "2026-11-12"
+        assert result.unique_candidates == 1
+        assert result.results[0].citation_count == 5
+        assert oa_calls[0][3]["query"] == "protein"
+        assert len(cr_calls) == 2  # print + online ISSNs for focused single venue
+    finally:
+        http.close()
+
+
+def test_venue_tracking_by_tag_and_exact_dates(monkeypatch, http_settings):
+    seen_issns = []
+
+    def oa_track(self, issns, start_date, end_date, **kwargs):
+        seen_issns.extend(issns)
+        return [PaperRecord(title="Tag hit", doi="10.1/tag", published_date="2026-11-05", source="openalex")], 1
+
+    monkeypatch.setattr(OpenAlexProvider, "track_venues", oa_track)
+    http = _offline_http(http_settings)
+    try:
+        tracker = RealtimeTracker(http, load_settings())
+        result = tracker.track_venues(
+            tags=["bioinformatics"], from_date="2026-11-01", to_date="2026-11-10", limit=10
+        )
+        assert result.window_start == "2026-11-01" and result.window_end == "2026-11-10"
+        assert len(seen_issns) > 5  # batched all bioinformatics journals in one OpenAlex request
+        assert result.results[0].title == "Tag hit"
+    finally:
+        http.close()
+
+
+def test_preprint_tracking_uses_europe_pmc_for_rxiv_keyword_search(monkeypatch, http_settings):
+    epmc_calls = []
+    arxiv_calls = []
+
+    def epmc_track(self, server, start_date, end_date, **kwargs):
+        epmc_calls.append((server, kwargs))
+        return DiscoveryPage(
+            records=[PaperRecord(title="BioRxiv match", doi="10.1101/2026.11.10.1", published_date="2026-11-10", source=server)],
+            done=True,
+            actual_query="q",
+        )
+
+    def arxiv_discover(self, query, filters, cursor=None, *, per_page=None):
+        arxiv_calls.append((query, filters.category, filters.start_date, filters.end_date))
+        return DiscoveryPage(
+            records=[PaperRecord(title="ArXiv match", arxiv_id="2611.00001", published_date="2026-11-11", source="arxiv")],
+            done=True,
+            actual_query=query,
+        )
+
+    monkeypatch.setattr(EuropePMCProvider, "track_preprints", epmc_track)
+    monkeypatch.setattr(ArxivProvider, "discover", arxiv_discover)
+    http = _offline_http(http_settings)
+    try:
+        tracker = RealtimeTracker(http, load_settings())
+        result = tracker.track_preprints(
+            days=7, query="microprotein", sources=["arxiv", "biorxiv"], today=date(2026, 11, 12)
+        )
+        assert result.status == "ok"
+        assert [p.title for p in result.results] == ["ArXiv match", "BioRxiv match"]
+        assert epmc_calls[0][0] == "biorxiv" and epmc_calls[0][1]["query"] == "microprotein"
+        assert arxiv_calls[0][0] == "microprotein"
+    finally:
+        http.close()
+
+
+def test_watchlist_merges_venues_and_preprints(monkeypatch, http_settings):
+    def oa_track(self, issns, start_date, end_date, **kwargs):
+        return [PaperRecord(title="Published microprotein", doi="10.1038/mp1", published_date="2026-11-12", publication_status="published", source="openalex")], 1
+
+    def epmc_track(self, server, start_date, end_date, **kwargs):
+        return DiscoveryPage(
+            records=[PaperRecord(title="Published microprotein", doi="10.1101/mp1", published_doi="10.1038/mp1", published_date="2026-11-10", publication_status="preprint", source=server)],
+            done=True,
+            actual_query="q",
+        )
+
+    def arxiv_discover(self, query, filters, cursor=None, *, per_page=None):
+        return DiscoveryPage(
+            records=[PaperRecord(title="ArXiv sORF", arxiv_id="2611.00002", published_date="2026-11-11", source="arxiv")],
+            done=True,
+            actual_query=query,
+        )
+
+    monkeypatch.setattr(OpenAlexProvider, "track_venues", oa_track)
+    monkeypatch.setattr(EuropePMCProvider, "track_preprints", epmc_track)
+    monkeypatch.setattr(ArxivProvider, "discover", arxiv_discover)
+    monkeypatch.setattr(BioRxivProvider, "discover", lambda *a, **kw: DiscoveryPage(records=[], done=True, actual_query=""))
+    http = _offline_http(http_settings)
+    try:
+        tracker = RealtimeTracker(http, load_settings())
+        result = tracker.track_watchlist("small-orfs", days=7, today=date(2026, 11, 12))
+        assert result.source_type == "watchlist"
+        assert result.watchlist == "small-orfs"
+        # Published paper and its bioRxiv preprint share published_doi -> deduplicated!
+        assert result.unique_candidates == 2
+        assert [p.title for p in result.results] == ["Published microprotein", "ArXiv sORF"]
+    finally:
+        http.close()
