@@ -16,8 +16,94 @@ from . import app as api
 from .formatting import format_bibtex, format_markdown
 from .progress import TerminalProgress
 
-app = typer.Typer(no_args_is_help=True, help="Stateless real-time scientific literature search and tracking")
-track_app = typer.Typer(no_args_is_help=True, help="Track recent publications from journals, preprints, or watchlists")
+MAIN_EPILOG = """\
+[bold cyan]Detailed Command Usage & Examples[/bold cyan]
+
+[bold]1. search[/bold] — Multi-source search (OpenAlex, Europe PMC, PubMed, Crossref, arXiv)
+  Usage:   rlib search <QUERY> [OPTIONS]
+  Filters: -s/--sources LIST   --from-year/--to-year   --from-date/--to-date
+           --author NAME       -v/--venue SLUG|NAME|ISSN   --no-preprints
+  Ranking: --mode quick|deep   --sort relevance|recent|citations
+  Output:  -n/--limit 1..100 (default 10)   --output compact|full
+           --abstract          -f/--format text|markdown|bibtex|json
+  Examples:
+    rlib search "protein language model" -s openalex,arxiv --sort recent -n 15
+    rlib search "small ORF" -v bioinformatics,nature-methods -f bibtex > refs.bib
+    rlib search "microprotein" --from-year 2024 --no-preprints --abstract
+
+[bold]2. get[/bold] — Fetch verified metadata & abstracts for 1-15 identifiers
+  Usage:   rlib get <ID> [ID ...] [--output full|compact] [-f FORMAT]
+  IDs:     DOI (10.1038/...), PMID (pmid:12345 / 12345),
+           OpenAlex (W12345 / openalex:W12345), arXiv (2401.12345)
+  Examples:
+    rlib get 10.1038/s41586-024-01234-5 arxiv:2401.12345 pmid:12345678
+    rlib get 10.1093/bioinformatics/btr275 -f bibtex
+
+[bold]3. related[/bold] — References (outgoing) & citing works (incoming) via OpenAlex
+  Usage:   rlib related <ID> [-d both|references|citations]
+                             [--sort citations|recent] [--from-year YEAR]
+                             [-n 1..100] [--abstract] [-f FORMAT]
+  Examples:
+    rlib related 10.1038/s41586-021-03819-2 -d citations --sort recent -n 20
+    rlib related arxiv:2401.12345 -d references --from-year 2022 -f markdown
+
+[bold]4. track venues[/bold] — Recent journal articles by venue, tag, or raw ISSN
+  Usage:   rlib track venues [-v SLUG|NAME|ISSN] [-t/--tag TAG] [-q QUERY]
+                             [--days N | --from-date/--to-date YYYY-MM-DD]
+                             [--all-types] [-n 1..100 (default 20)] [-f FORMAT]
+  Examples:
+    rlib track venues --tag bioinformatics --days 7
+    rlib track venues -v nature,science -q "protein design" --days 14
+
+[bold]5. track preprints[/bold] — Recent arXiv, bioRxiv, and medRxiv preprints
+  Usage:   rlib track preprints [-q QUERY] [-s arxiv,biorxiv,medrxiv]
+                                [-c/--category CAT] [--days N]
+                                [--from-date/--to-date] [-n 20] [-f FORMAT]
+  Examples:
+    rlib track preprints -q "small ORF" -s arxiv,biorxiv --days 7
+    rlib track preprints -c cs.LG,cs.AI -s arxiv --days 3
+
+[bold]6. track watchlist / watch[/bold] — One-click preset from watchlists.yml
+  Usage:   rlib watch <NAME> [--days N] [--from-date/--to-date]
+                             [-n LIMIT] [--abstract] [-f FORMAT]
+           (shortcut for: rlib track watchlist <NAME> ...)
+  Examples:
+    rlib watch small-orfs --days 14
+    rlib watch bioinfo-journals -f markdown
+
+[bold]7. venues / watchlists / doctor[/bold] — Inspect config & environment
+  Usage:   rlib venues [-t/--tag TAG] [-f text|json]
+           rlib watchlists [-f text|json]
+           rlib doctor [-f text|json]
+
+[bold cyan]Config & Environment[/bold cyan]
+  • Config lookup: RESEARCHLIB_CONFIG -> ./config/ -> ~/.config/researchlib/
+  • Env keys (.env or ~/.config/researchlib/.env):
+    OPENALEX_API_KEY, CONTACT_EMAIL, NCBI_API_KEY, RESEARCHLIB_NO_PROGRESS
+  • Run `rlib <cmd> --help` (e.g. `rlib search --help`) for every option.
+"""
+
+TRACK_EPILOG = """\
+[bold cyan]Examples[/bold cyan]
+  rlib track venues --tag bioinformatics --days 7
+  rlib track venues -v nature,science -q "protein design" --from-date 2026-12-01
+  rlib track preprints -q "small ORF" -s arxiv,biorxiv --days 7
+  rlib track preprints -c cs.LG -s arxiv --days 3
+  rlib track watchlist small-orfs --days 14
+"""
+
+app = typer.Typer(
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+    help="Stateless real-time scientific literature search, citation exploration, and journal/preprint tracking.",
+    epilog=MAIN_EPILOG,
+)
+track_app = typer.Typer(
+    no_args_is_help=True,
+    rich_markup_mode="rich",
+    help="Track recent publications from journals (venues), preprints, or watchlists.",
+    epilog=TRACK_EPILOG,
+)
 app.add_typer(track_app, name="track")
 
 
@@ -204,23 +290,36 @@ def _emit_list(
         )
 
 
-@app.command()
+@app.command(
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        '  rlib search "protein language model" -s openalex,arxiv --sort recent --from-year 2025 -n 15\n'
+        '  rlib search "small ORF" -v bioinformatics,nature-methods -f bibtex > refs.bib\n'
+        '  rlib search "microprotein" --author "Smith" --no-preprints --abstract'
+    )
+)
 def search(
-    query: str = typer.Argument(..., help="Search query (supports Boolean AND/OR/NOT and quoted phrases)"),
-    sources: list[str] | None = typer.Option(None, "--sources", "-s", help="Filter providers (repeatable or comma-separated)"),
-    mode: Mode = typer.Option(Mode.quick, help="quick or deep"),
-    sort: SortOrder = typer.Option(SortOrder.relevance, help="relevance, recent, or citations"),
-    limit: int = typer.Option(10, "--limit", "-n", help="Max results (1-100)"),
-    from_year: int | None = typer.Option(None, help="Start publication year"),
-    to_year: int | None = typer.Option(None, help="End publication year"),
-    from_date: str | None = typer.Option(None, help="Start publication date (YYYY-MM-DD)"),
-    to_date: str | None = typer.Option(None, help="End publication date (YYYY-MM-DD)"),
-    author: str | None = typer.Option(None, help="Filter by author name"),
-    venue: list[str] | None = typer.Option(None, "--venue", "-v", help="Filter by journal slug, name, or ISSN (repeatable/CSV)"),
-    no_preprints: bool = typer.Option(False, "--no-preprints", help="Exclude preprints"),
-    output: Output = typer.Option(Output.compact, help="compact or full"),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts in text/markdown output (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f", help="text, markdown, bibtex, or json"),
+    query: str = typer.Argument(..., help="Search query (supports Boolean AND/OR/NOT and quoted phrases)."),
+    sources: list[str] | None = typer.Option(
+        None, "--sources", "-s",
+        help="Providers to query: openalex, europe_pmc, pubmed, crossref, arxiv (repeatable or comma-separated; default: all enabled).",
+    ),
+    mode: Mode = typer.Option(Mode.quick, help="Candidate budget mode: quick (fast) or deep (broader recall)."),
+    sort: SortOrder = typer.Option(SortOrder.relevance, help="Result ordering: relevance, recent, or citations."),
+    limit: int = typer.Option(10, "--limit", "-n", help="Max results to display (clamped to 1-100)."),
+    from_year: int | None = typer.Option(None, help="Start publication year (inclusive)."),
+    to_year: int | None = typer.Option(None, help="End publication year (inclusive)."),
+    from_date: str | None = typer.Option(None, help="Start publication date (YYYY-MM-DD, inclusive)."),
+    to_date: str | None = typer.Option(None, help="End publication date (YYYY-MM-DD, inclusive)."),
+    author: str | None = typer.Option(None, help="Filter by author name."),
+    venue: list[str] | None = typer.Option(
+        None, "--venue", "-v",
+        help="Filter by journal slug (see `rlib venues`), name, or ISSN (repeatable or comma-separated).",
+    ),
+    no_preprints: bool = typer.Option(False, "--no-preprints", help="Exclude preprints (skips arXiv and preprint records)."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact (omits abstracts) or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
     """Search scholarly APIs and return ranked, deduplicated papers."""
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
@@ -249,13 +348,23 @@ def search(
     )
 
 
-@app.command("get")
+@app.command(
+    "get",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        "  rlib get 10.1038/s41586-024-01234-5 arxiv:2401.12345 pmid:12345678\n"
+        "  rlib get 10.1093/bioinformatics/btr275 -f bibtex\n"
+        "  rlib get W2123456789 --output compact -f json"
+    ),
+)
 def get_papers(
-    identifiers: list[str] = typer.Argument(..., help="1-15 DOI, PMID, OpenAlex (W...), or arXiv identifiers"),
-    output: Output = typer.Option(Output.full, help="full or compact"),
-    format: Format = typer.Option(Format.text, "--format", "-f", help="text, markdown, bibtex, or json"),
+    identifiers: list[str] = typer.Argument(
+        ..., help="1-15 identifiers: DOI, PMID (pmid:... or digits), OpenAlex (W...), or arXiv ID (2401.12345 / arxiv:...)."
+    ),
+    output: Output = typer.Option(Output.full, help="Payload detail: full (with abstracts) or compact."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Fetch verified metadata and available abstracts by identifier."""
+    """Fetch verified metadata and available abstracts for 1-15 identifiers."""
     with TerminalProgress(f"Fetching {len(identifiers)} identifier(s)...") as progress:
         data = api.get_papers(
             identifiers,
@@ -281,16 +390,30 @@ def get_papers(
             )
 
 
-@app.command("related")
+@app.command(
+    "related",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        "  rlib related 10.1038/s41586-021-03819-2 -d citations --sort recent --from-year 2025 -n 20\n"
+        "  rlib related arxiv:2401.12345 -d references --sort citations -f markdown\n"
+        "  rlib related pmid:21551138 -n 10"
+    ),
+)
 def related_papers(
-    identifier: str = typer.Argument(..., help="DOI, OpenAlex ID (W...), PMID, or arXiv ID"),
-    direction: RelatedDirection = typer.Option(RelatedDirection.both, "--direction", "-d", help="both, references, or citations"),
-    sort: RelatedSort = typer.Option(RelatedSort.citations, help="citations or recent"),
-    limit: int = typer.Option(10, "--limit", "-n", help="Max results per list (1-100)"),
-    from_year: int | None = typer.Option(None, help="Only include related papers from this year onward"),
-    output: Output = typer.Option(Output.compact, help="compact or full"),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f", help="text, markdown, bibtex, or json"),
+    identifier: str = typer.Argument(..., help="Target paper ID: DOI, OpenAlex ID (W...), PMID, or arXiv ID."),
+    direction: RelatedDirection = typer.Option(
+        RelatedDirection.both, "--direction", "-d",
+        help="Citation direction: both, references (outgoing), or citations (incoming).",
+    ),
+    sort: RelatedSort = typer.Option(
+        RelatedSort.citations,
+        help="Ordering: citations (most cited first) or recent (newest first).",
+    ),
+    limit: int = typer.Option(10, "--limit", "-n", help="Max results per direction list (clamped to 1-100)."),
+    from_year: int | None = typer.Option(None, help="Only include related papers published from this year onward."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
     """Find outgoing references and/or incoming citing papers via OpenAlex."""
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
@@ -346,19 +469,30 @@ def related_papers(
         _echo(f"Warning [{source}]: {message}", fg=typer.colors.YELLOW, indent="  ")
 
 
-@track_app.command("venues")
+@track_app.command(
+    "venues",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        "  rlib track venues --tag bioinformatics --days 7\n"
+        '  rlib track venues -v nature,science -q "protein design" --from-date 2026-12-01\n'
+        "  rlib track venues -v 1367-4811 --days 14 -n 30 -f markdown"
+    ),
+)
 def track_venues_cmd(
-    venue: list[str] | None = typer.Option(None, "--venue", "-v", help="Venue slug, alias, or ISSN (repeatable/CSV)"),
-    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter configured venues by tag (e.g. bioinformatics)"),
-    query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword filter"),
-    days: int = typer.Option(7, help="Lookback window in days"),
-    from_date: str | None = typer.Option(None, help="Window start (YYYY-MM-DD)"),
-    to_date: str | None = typer.Option(None, help="Window end (YYYY-MM-DD)"),
-    all_types: bool = typer.Option(False, "--all-types", help="Include editorials, corrections, and other non-article items"),
-    limit: int = typer.Option(20, "--limit", "-n", help="Max results (1-100)"),
-    output: Output = typer.Option(Output.compact),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f"),
+    venue: list[str] | None = typer.Option(
+        None, "--venue", "-v",
+        help="Journal slug (see `rlib venues`), alias, or raw ISSN (repeatable or comma-separated).",
+    ),
+    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter configured venues by tag (e.g. bioinformatics, genomics, methods)."),
+    query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword filter applied to tracked journals."),
+    days: int = typer.Option(7, help="Lookback window in days (ignored when both --from-date and --to-date are set)."),
+    from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
+    to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
+    all_types: bool = typer.Option(False, "--all-types", help="Include editorials, corrections, and news (default: research articles only)."),
+    limit: int = typer.Option(20, "--limit", "-n", help="Max results to display (clamped to 1-100)."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
     """Track recent papers from configured journals, tags, or raw ISSNs."""
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
@@ -384,18 +518,32 @@ def track_venues_cmd(
     )
 
 
-@track_app.command("preprints")
+@track_app.command(
+    "preprints",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        '  rlib track preprints -q "small ORF" -s arxiv,biorxiv --days 7\n'
+        "  rlib track preprints -c cs.LG,cs.AI -s arxiv --days 3 -n 25\n"
+        "  rlib track preprints -s biorxiv -c bioinformatics --from-date 2026-12-01"
+    ),
+)
 def track_preprints_cmd(
-    query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword query"),
-    sources: list[str] | None = typer.Option(None, "--sources", "-s", help="arxiv, biorxiv, medrxiv (repeatable/CSV)"),
-    category: list[str] | None = typer.Option(None, "--category", "-c", help="arXiv or bioRxiv category (repeatable/CSV)"),
-    days: int = typer.Option(7, help="Lookback window in days"),
-    from_date: str | None = typer.Option(None, help="Window start (YYYY-MM-DD)"),
-    to_date: str | None = typer.Option(None, help="Window end (YYYY-MM-DD)"),
-    limit: int = typer.Option(20, "--limit", "-n", help="Max results (1-100)"),
-    output: Output = typer.Option(Output.compact),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f"),
+    query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword or Boolean query."),
+    sources: list[str] | None = typer.Option(
+        None, "--sources", "-s",
+        help="Preprint servers: arxiv, biorxiv, medrxiv (repeatable or comma-separated; default: all three).",
+    ),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c",
+        help="arXiv category (e.g. cs.LG, q-bio.QM) or bioRxiv category (e.g. bioinformatics); repeatable/CSV.",
+    ),
+    days: int = typer.Option(7, help="Lookback window in days."),
+    from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
+    to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
+    limit: int = typer.Option(20, "--limit", "-n", help="Max results to display (clamped to 1-100)."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
     """Track recent preprints from arXiv, bioRxiv, and medRxiv."""
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
@@ -450,40 +598,55 @@ def _run_watchlist(
     )
 
 
-@track_app.command("watchlist")
+@track_app.command(
+    "watchlist",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        "  rlib track watchlist small-orfs\n"
+        "  rlib track watchlist protein-language-models --days 14 -n 30 -f markdown"
+    ),
+)
 def track_watchlist_cmd(
-    name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml"),
-    days: int | None = typer.Option(None, help="Override watchlist lookback window in days"),
-    from_date: str | None = typer.Option(None, help="Window start (YYYY-MM-DD)"),
-    to_date: str | None = typer.Option(None, help="Window end (YYYY-MM-DD)"),
-    limit: int | None = typer.Option(None, "--limit", "-n", help="Override max results (1-100)"),
-    output: Output = typer.Option(Output.compact),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f"),
+    name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml (run `rlib watchlists` to list)."),
+    days: int | None = typer.Option(None, help="Override watchlist lookback window in days."),
+    from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
+    to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
+    limit: int | None = typer.Option(None, "--limit", "-n", help="Override max results (clamped to 1-100)."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
     """Run a configured watchlist preset (venues and/or preprints)."""
     _run_watchlist(name, days, from_date, to_date, limit, output, abstract, format)
 
 
-@app.command("watch")
+@app.command(
+    "watch",
+    epilog=(
+        "[bold cyan]Examples[/bold cyan]\n"
+        "  rlib watch small-orfs\n"
+        "  rlib watch bioinfo-journals --days 14 -f markdown\n"
+        "  rlib watch ai-ml-preprints --abstract"
+    ),
+)
 def watch_cmd(
-    name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml"),
-    days: int | None = typer.Option(None, help="Override watchlist lookback window in days"),
-    from_date: str | None = typer.Option(None, help="Window start (YYYY-MM-DD)"),
-    to_date: str | None = typer.Option(None, help="Window end (YYYY-MM-DD)"),
-    limit: int | None = typer.Option(None, "--limit", "-n", help="Override max results (1-100)"),
-    output: Output = typer.Option(Output.compact),
-    abstract: bool = typer.Option(False, "--abstract", help="Show abstracts (implies full)"),
-    format: Format = typer.Option(Format.text, "--format", "-f"),
+    name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml (run `rlib watchlists` to list)."),
+    days: int | None = typer.Option(None, help="Override watchlist lookback window in days."),
+    from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
+    to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
+    limit: int | None = typer.Option(None, "--limit", "-n", help="Override max results (clamped to 1-100)."),
+    output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
+    abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
+    format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Shortcut for `track watchlist <name>`."""
+    """Shortcut for `rlib track watchlist <name>`."""
     _run_watchlist(name, days, from_date, to_date, limit, output, abstract, format)
 
 
 @app.command("venues")
 def list_venues_cmd(
-    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter venues by tag"),
-    format: SimpleFormat = typer.Option(SimpleFormat.text, "--format", "-f"),
+    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter displayed journals by tag (e.g. bioinformatics)."),
+    format: SimpleFormat = typer.Option(SimpleFormat.text, "--format", "-f", help="Output format: text or json."),
 ) -> None:
     """List enabled tracked journals, ISSNs, and tags."""
     data = api.list_config("venues")
