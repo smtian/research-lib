@@ -3,23 +3,29 @@ from pathlib import Path
 import pytest
 
 from researchlib.config import load_settings
+from researchlib.query import openalex_query
 from researchlib.venues import find_venue, load_venues, normalize_issn, resolve_venues
 from researchlib.watchlists import load_watchlists
 
 ROOT = Path(__file__).parents[1]
 
 
-def test_watchlists_catalog_uses_explicit_venue_lists():
+def test_watchlists_catalog_queries_and_venues_are_valid():
     watchlists = load_watchlists(ROOT / "config/watchlists.yml")
-    assert len(watchlists) >= 6
-    assert "small-orfs" in watchlists
-    assert "bioinfo-journals" in watchlists
-    assert watchlists["small-orfs"].tracks_venues
-    assert "Bioinformatics" in watchlists["small-orfs"].venues
-    assert watchlists["small-orfs"].tracks_preprints
-    assert watchlists["bioinfo-journals"].tracks_venues
-    assert not watchlists["bioinfo-journals"].tracks_preprints
-    assert watchlists["ai-ml-preprints"].categories == ["cs.LG", "cs.AI", "cs.CL"]
+    venues = load_venues(ROOT / "config/venues.yml")
+    assert len(watchlists) >= 1
+    for slug, wl in watchlists.items():
+        assert wl.name, slug
+        assert wl.days >= 1, slug
+        assert wl.tracks_venues or wl.tracks_preprints or wl.query, slug
+        for venue_name in wl.venues:
+            assert find_venue(venues, venue_name).issns, (slug, venue_name)
+        if wl.query:
+            assert wl.query.count("(") == wl.query.count(")"), f"unbalanced parens in {slug}"
+            assert wl.query.count('"') % 2 == 0, f"unclosed quote in {slug}"
+            compiled = openalex_query(wl.query)
+            if " OR " in wl.query:
+                assert " OR " in compiled, f"OR lost in OpenAlex compilation for {slug}"
 
 
 def test_verified_venue_catalog_names_aliases_and_adhoc_issn():

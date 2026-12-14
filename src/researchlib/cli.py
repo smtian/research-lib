@@ -21,8 +21,9 @@ MAIN_EPILOG = """\
 
 [bold]1. search[/bold] — Multi-source search (OpenAlex, Europe PMC, PubMed, Crossref, arXiv)
   Usage:   rlib search <QUERY> [OPTIONS]
-  Filters: -s/--sources LIST   --from-year/--to-year   --from-date/--to-date
-           --author NAME       -v/--venue SLUG|NAME|ISSN   --no-preprints
+  Filters: -s/--sources LIST   --scope SCOPE   --from-year/--to-year
+           --from-date/--to-date   --author NAME   -v/--venue LIST   --no-preprints
+  Scope:   title_abstract (default) | title_abstract_keywords | title | all | semantic
   Ranking: --mode quick|deep   --sort relevance|recent|citations
   Output:  -n/--limit 1..100 (default 10)   --output compact|full
            --abstract          -f/--format text|markdown|bibtex|json
@@ -110,6 +111,14 @@ app.add_typer(track_app, name="track")
 class Mode(str, Enum):
     quick = "quick"
     deep = "deep"
+
+
+class SearchScope(str, Enum):
+    title_abstract = "title_abstract"
+    title_abstract_keywords = "title_abstract_keywords"
+    title = "title"
+    all = "all"
+    semantic = "semantic"
 
 
 class SortOrder(str, Enum):
@@ -304,6 +313,10 @@ def search(
         None, "--sources", "-s",
         help="Providers to query: openalex, europe_pmc, pubmed, crossref, arxiv (repeatable or comma-separated; default: all enabled).",
     ),
+    scope: SearchScope = typer.Option(
+        SearchScope.title_abstract, "--scope",
+        help="Search field scope: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
+    ),
     mode: Mode = typer.Option(Mode.quick, help="Candidate budget mode: quick (fast) or deep (broader recall)."),
     sort: SortOrder = typer.Option(SortOrder.relevance, help="Result ordering: relevance, recent, or citations."),
     limit: int = typer.Option(10, "--limit", "-n", help="Max results to display (clamped to 1-100)."),
@@ -327,6 +340,7 @@ def search(
         data = api.search_papers(
             query,
             sources=_split_csv(sources),
+            scope=scope.value,
             mode=mode.value,
             sort=sort.value,
             limit=limit,
@@ -484,6 +498,10 @@ def track_venues_cmd(
         help="Journal name(s), slug(s), alias(es), or ISSN(s) (repeatable/CSV; unknown names resolved via OpenAlex).",
     ),
     query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword filter applied to tracked journals."),
+    scope: SearchScope = typer.Option(
+        SearchScope.title_abstract, "--scope",
+        help="Search field scope for --query: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
+    ),
     days: int = typer.Option(7, help="Lookback window in days (ignored when both --from-date and --to-date are set)."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
     to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
@@ -500,6 +518,7 @@ def track_venues_cmd(
             days=days,
             venues=_split_csv(venue),
             query=query,
+            scope=scope.value,
             from_date=from_date,
             to_date=to_date,
             article_types="all" if all_types else "articles",
@@ -527,6 +546,10 @@ def track_venues_cmd(
 )
 def track_preprints_cmd(
     query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword or Boolean query."),
+    scope: SearchScope = typer.Option(
+        SearchScope.title_abstract, "--scope",
+        help="Search field scope for --query: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
+    ),
     sources: list[str] | None = typer.Option(
         None, "--sources", "-s",
         help="Preprint servers: arxiv, biorxiv, medrxiv (repeatable or comma-separated; default: all three).",
@@ -549,6 +572,7 @@ def track_preprints_cmd(
         data = api.track_preprints(
             days=days,
             query=query,
+            scope=scope.value,
             sources=_split_csv(sources),
             categories=_split_csv(category),
             from_date=from_date,
@@ -569,6 +593,7 @@ def track_preprints_cmd(
 def _run_watchlist(
     name: str,
     venues: list[str] | None,
+    scope: SearchScope | None,
     days: int | None,
     from_date: str | None,
     to_date: str | None,
@@ -582,6 +607,7 @@ def _run_watchlist(
         data = api.track_watchlist(
             name,
             venues=venues,
+            scope=scope.value if scope is not None else None,
             days=days,
             from_date=from_date,
             to_date=to_date,
@@ -602,9 +628,9 @@ def _run_watchlist(
     "watchlist",
     epilog=(
         "[bold cyan]Examples[/bold cyan]\n"
-        "  rlib track watchlist small-orfs\n"
-        '  rlib track watchlist small-orfs -v "Nature,Science,Bioinformatics"\n'
-        "  rlib track watchlist protein-language-models --days 14 -n 30 -f markdown"
+        "  rlib track watchlist gmgc-resources\n"
+        '  rlib track watchlist gmgc-resources --scope title_abstract_keywords --days 14\n'
+        '  rlib track watchlist gmgc-resources -v "Nature,Science,Bioinformatics"'
     ),
 )
 def track_watchlist_cmd(
@@ -612,6 +638,10 @@ def track_watchlist_cmd(
     venue: list[str] | None = typer.Option(
         None, "--venue", "-v",
         help="Override the watchlist's journals with custom journal name(s)/ISSN(s) (repeatable/CSV).",
+    ),
+    scope: SearchScope | None = typer.Option(
+        None, "--scope",
+        help="Override search scope: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
     ),
     days: int | None = typer.Option(None, help="Override watchlist lookback window in days."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
@@ -621,8 +651,8 @@ def track_watchlist_cmd(
     abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
     format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Run a configured watchlist preset (optionally overriding its journal list)."""
-    _run_watchlist(name, _split_csv(venue), days, from_date, to_date, limit, output, abstract, format)
+    """Run a configured watchlist preset (optionally overriding its journal list or scope)."""
+    _run_watchlist(name, _split_csv(venue), scope, days, from_date, to_date, limit, output, abstract, format)
 
 
 @app.command(
@@ -630,9 +660,9 @@ def track_watchlist_cmd(
     epilog=(
         "[bold cyan]Examples[/bold cyan]\n"
         '  rlib watch -v "Nature,Bioinformatics,Cell Genomics" --days 7\n'
-        '  rlib watch -v "Nature Methods" -v "Genome Biology" -q "protein" --days 14\n'
-        "  rlib watch small-orfs --days 14\n"
-        '  rlib watch small-orfs -v "Nature,Science" -f markdown'
+        '  rlib watch -v "Nature Methods" -v "Genome Biology" -q "protein" --scope title\n'
+        "  rlib watch gmgc-resources --days 30\n"
+        '  rlib watch gmgc-resources --scope all -f markdown'
     ),
 )
 def watch_cmd(
@@ -648,6 +678,10 @@ def watch_cmd(
         None, "--query", "-q",
         help="Optional keyword filter when watching custom journals without a watchlist name.",
     ),
+    scope: SearchScope | None = typer.Option(
+        None, "--scope",
+        help="Search field scope: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
+    ),
     days: int | None = typer.Option(None, help="Lookback window in days (default: preset days or 7)."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
     to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
@@ -660,7 +694,7 @@ def watch_cmd(
     """Watch custom journal names (-v/--venue) or run a watchlists.yml preset."""
     venue_list = _split_csv(venue)
     if name:
-        _run_watchlist(name, venue_list, days, from_date, to_date, limit, output, abstract, format)
+        _run_watchlist(name, venue_list, scope, days, from_date, to_date, limit, output, abstract, format)
         return
     if not venue_list:
         raise typer.BadParameter("provide a watchlist NAME (see `rlib watchlists`) or custom journals via --venue / -v")
@@ -670,6 +704,7 @@ def watch_cmd(
             days=days if days is not None else 7,
             venues=venue_list,
             query=query,
+            scope=scope.value if scope is not None else None,
             from_date=from_date,
             to_date=to_date,
             article_types="all" if all_types else "articles",

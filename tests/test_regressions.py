@@ -194,11 +194,18 @@ def test_rank_does_not_reward_excluded_terms():
 
 
 def test_cross_provider_query_adapters():
+    from researchlib.query import matches_boolean_query, openalex_query
+
     query = '(microprotein OR "small ORF") AND (coding potential) NOT ("lung cancer")'
     assert "lung" not in plain_query(query)
+    assert openalex_query(query) == '(microprotein OR "small ORF") AND (coding potential) NOT ("lung cancer")'
     assert "ANDNOT" in arxiv_query(query)
     assert 'all:"small ORF"' in arxiv_query(query)
     assert "AND NOT" in europe_pmc_query(query)
+    assert matches_boolean_query("A small ORF with coding potential in bacteria", query) is True
+    assert matches_boolean_query("A small ORF in lung cancer with coding potential", query) is False
+    assert matches_boolean_query("MGnify update 2026", '(("gene catalog") AND microbial) OR (GMGC OR MGnify)') is True
+    assert matches_boolean_query("Unrelated plant gene catalog", '(("gene catalog") AND microbial) OR (GMGC OR MGnify)') is False
 
 
 def test_normalize_doi_rejects_random_text():

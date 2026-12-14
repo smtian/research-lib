@@ -136,3 +136,51 @@ def test_multi_venue_filtering_across_providers(monkeypatch, http_settings):
         assert 'JOURNAL:"Bioinformatics" OR JOURNAL:"Nature Methods"' in seen["europe_pmc"]["query"]
     finally:
         http.close()
+
+
+def test_search_scope_default_and_switching(monkeypatch, http_settings):
+    import httpx
+    from researchlib import app as facade
+    from researchlib.http import HTTPClient
+
+    seen = []
+
+    def handler(req):
+        url = str(req.url)
+        seen.append((url, dict(req.url.params)))
+        if "openalex.org" in url:
+            return httpx.Response(200, json={"results": [], "meta": {"count": 0}}, request=req)
+        if "crossref.org" in url:
+            return httpx.Response(200, json={"message": {"items": [], "next-cursor": None}}, request=req)
+        if "ebi.ac.uk" in url:
+            return httpx.Response(200, json={"resultList": {"result": []}}, request=req)
+        if "esearch.fcgi" in url:
+            return httpx.Response(200, json={"esearchresult": {"idlist": [], "count": "0"}}, request=req)
+        if "arxiv.org" in url:
+            return httpx.Response(200, content=b'<feed xmlns="http://www.w3.org/2005/Atom"/>', request=req)
+        raise AssertionError(f"unexpected: {url}")
+
+    http = HTTPClient(http_settings, transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    monkeypatch.setattr(facade, "_shared_http", lambda: http)
+    try:
+        res_default = facade.search_papers('"small ORF"', sources=["openalex", "pubmed"])
+        assert res_default["scope"] == "title_abstract"
+        oa_default = next(p for u, p in seen if "openalex.org" in u)
+        pm_default = next(p for u, p in seen if "esearch.fcgi" in u)
+        assert oa_default["search.title_and_abstract"] == '"small ORF"'
+        assert '"small ORF"[Title/Abstract]' in pm_default["term"]
+
+        seen.clear()
+        res_title = facade.search_papers('"small ORF"', sources=["openalex", "pubmed", "europe_pmc", "crossref", "arxiv"], scope="title")
+        assert res_title["scope"] == "title"
+        assert next(p for u, p in seen if "openalex.org" in u)["search.title"] == '"small ORF"'
+        assert '"small ORF"[Title]' in next(p for u, p in seen if "esearch.fcgi" in u)["term"]
+        assert 'TITLE:"small ORF"' in next(p for u, p in seen if "ebi.ac.uk" in u)["query"]
+        assert next(p for u, p in seen if "crossref.org" in u)["query.title"] == "small ORF"
+        assert 'ti:"small ORF"' in next(p for u, p in seen if "arxiv.org" in u)["search_query"]
+
+        seen.clear()
+        facade.search_papers("microprotein", sources=["openalex"], scope="semantic")
+        assert next(p for u, p in seen if "openalex.org" in u)["search.semantic"] == "microprotein"
+    finally:
+        http.close()

@@ -22,10 +22,14 @@ mcp = MCPServer(
 )
 
 
+ScopeLiteral = Literal["title_abstract", "title_abstract_keywords", "title", "all", "semantic"]
+
+
 @mcp.tool()
 def search_papers(
     query: str,
     sources: list[str] | None = None,
+    scope: ScopeLiteral = "title_abstract",
     mode: Literal["quick", "deep"] = "quick",
     sort: Literal["relevance", "recent", "citations"] = "relevance",
     limit: int = 10,
@@ -40,12 +44,14 @@ def search_papers(
 ) -> dict[str, Any]:
     """Search OpenAlex, Europe PMC, PubMed, Crossref, and arXiv; merge and rank results.
 
-    Runs the provided query faithfully without hidden translation or topic expansion.
+    Defaults to scope='title_abstract' (title + abstract) for high precision; switch to
+    'title_abstract_keywords', 'title', 'all' (includes fulltext on OpenAlex), or 'semantic'.
     Defaults to compact output (omitting abstracts); call get_papers for full abstracts.
     """
     return facade.search_papers(
         query,
         sources=sources,
+        scope=scope,
         mode=mode,
         sort=sort,
         limit=limit,
@@ -102,6 +108,7 @@ def track_venues(
     days: int = 7,
     venues: list[str] | None = None,
     query: str | None = None,
+    scope: ScopeLiteral = "title_abstract",
     from_date: str | None = None,
     to_date: str | None = None,
     article_types: Literal["articles", "all"] = "articles",
@@ -111,12 +118,13 @@ def track_venues(
     """Track recent publications across any journal names, aliases, slugs, or ISSNs.
 
     Journal names not in venues.yml are resolved dynamically via OpenAlex sources.
-    Supports optional keyword filtering (query) and explicit YYYY-MM-DD date windows.
+    Defaults to scope='title_abstract'; switch via scope=('title_abstract'|'title_abstract_keywords'|'title'|'all'|'semantic').
     """
     return facade.track_venues(
         days=days,
         venues=venues,
         query=query,
+        scope=scope,
         from_date=from_date,
         to_date=to_date,
         article_types=article_types,
@@ -129,6 +137,7 @@ def track_venues(
 def track_preprints(
     days: int = 7,
     query: str | None = None,
+    scope: ScopeLiteral = "title_abstract",
     sources: list[str] | None = None,
     categories: list[str] | None = None,
     from_date: str | None = None,
@@ -138,11 +147,12 @@ def track_preprints(
 ) -> dict[str, Any]:
     """Track recent preprints from arXiv, bioRxiv, and medRxiv over a date window.
 
-    Supports free-form keyword queries, arXiv/bioRxiv categories, and YYYY-MM-DD dates.
+    Supports free-form keyword queries, search scope, arXiv/bioRxiv categories, and YYYY-MM-DD dates.
     """
     return facade.track_preprints(
         days=days,
         query=query,
+        scope=scope,
         sources=sources,
         categories=categories,
         from_date=from_date,
@@ -156,16 +166,18 @@ def track_preprints(
 def track_watchlist(
     name: str,
     venues: list[str] | None = None,
+    scope: ScopeLiteral | None = None,
     days: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
     limit: int | None = None,
     output: Literal["compact", "full"] = "compact",
 ) -> dict[str, Any]:
-    """Run a configured watchlist preset from watchlists.yml (optionally overriding venues)."""
+    """Run a configured watchlist preset from watchlists.yml (optionally overriding venues or scope)."""
     return facade.track_watchlist(
         name,
         venues=venues,
+        scope=scope,
         days=days,
         from_date=from_date,
         to_date=to_date,

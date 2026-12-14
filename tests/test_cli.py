@@ -27,6 +27,7 @@ CASES = [
         dict(
             query="protein language model",
             sources=None,
+            scope="title_abstract",
             mode="quick",
             sort="relevance",
             limit=10,
@@ -43,13 +44,14 @@ CASES = [
     (
         "search_papers",
         [
-            "search", "protein", "-s", "openalex,arxiv", "--mode", "deep", "--sort", "recent",
+            "search", "protein", "-s", "openalex,arxiv", "--scope", "title", "--mode", "deep", "--sort", "recent",
             "--from-year", "2020", "--to-year", "2026", "--author", "Doe", "--venue", "nature,bioinformatics",
             "--no-preprints", "-n", "25", "--output", "full",
         ],
         dict(
             query="protein",
             sources=["openalex", "arxiv"],
+            scope="title",
             mode="deep",
             sort="recent",
             limit=25,
@@ -82,11 +84,12 @@ CASES = [
     ),
     (
         "track_venues",
-        ["track", "venues", "-v", "Nature,Bioinformatics", "-q", "protein", "--days", "14", "-n", "15"],
+        ["track", "venues", "-v", "Nature,Bioinformatics", "-q", "protein", "--scope", "all", "--days", "14", "-n", "15"],
         dict(
             days=14,
             venues=["Nature", "Bioinformatics"],
             query="protein",
+            scope="all",
             from_date=None,
             to_date=None,
             article_types="articles",
@@ -100,6 +103,7 @@ CASES = [
         dict(
             days=7,
             query="small ORF",
+            scope="title_abstract",
             sources=["arxiv", "biorxiv"],
             categories=["q-bio.QM"],
             from_date=None,
@@ -110,21 +114,22 @@ CASES = [
     ),
     (
         "track_watchlist",
-        ["track", "watchlist", "small-orfs", "-v", "Nature,Science", "--days", "14", "-n", "15"],
-        dict(name="small-orfs", venues=["Nature", "Science"], days=14, from_date=None, to_date=None, limit=15, output="compact"),
+        ["track", "watchlist", "small-orfs", "-v", "Nature,Science", "--scope", "title_abstract_keywords", "--days", "14", "-n", "15"],
+        dict(name="small-orfs", venues=["Nature", "Science"], scope="title_abstract_keywords", days=14, from_date=None, to_date=None, limit=15, output="compact"),
     ),
     (
         "track_watchlist",
         ["watch", "small-orfs"],
-        dict(name="small-orfs", venues=None, days=None, from_date=None, to_date=None, limit=None, output="compact"),
+        dict(name="small-orfs", venues=None, scope=None, days=None, from_date=None, to_date=None, limit=None, output="compact"),
     ),
     (
         "track_venues",
-        ["watch", "-v", "Nature,Bioinformatics,Cell Genomics", "-q", "microprotein", "--days", "10", "-n", "12"],
+        ["watch", "-v", "Nature,Bioinformatics,Cell Genomics", "-q", "microprotein", "--scope", "title", "--days", "10", "-n", "12"],
         dict(
             days=10,
             venues=["Nature", "Bioinformatics", "Cell Genomics"],
             query="microprotein",
+            scope="title",
             from_date=None,
             to_date=None,
             article_types="articles",
@@ -256,11 +261,15 @@ def test_text_output_displays_author_journal_date_url_and_abstract(mock_services
 
 
 def test_venues_watchlists_and_doctor_commands():
+    from researchlib.config import load_settings
+    from researchlib.watchlists import load_watchlists
+
     venues = runner.invoke(cli.app, ["venues"])
     assert venues.exit_code == 0 and "bioinformatics" in venues.stdout
+    configured_wls = load_watchlists(load_settings().tracking.watchlists_file)
+    first_slug = next(iter(configured_wls))
     watchlists = runner.invoke(cli.app, ["watchlists"])
-    assert watchlists.exit_code == 0 and "small-orfs" in watchlists.stdout
-    assert "Bioinformatics" in watchlists.stdout
+    assert watchlists.exit_code == 0 and first_slug in watchlists.stdout
     watch_no_args = runner.invoke(cli.app, ["watch"])
     assert watch_no_args.exit_code != 0
     doctor = runner.invoke(cli.app, ["doctor", "--format", "json"])
@@ -269,7 +278,7 @@ def test_venues_watchlists_and_doctor_commands():
     assert data["mode"] == "stateless"
     assert "arxiv" in data["providers"]
     assert "biorxiv" in data["preprint_sources"]
-    assert data["venues"] == 22 and data["watchlists"] >= 6
+    assert data["venues"] == 22 and data["watchlists"] == len(configured_wls)
 
 
 @pytest.mark.parametrize("tty,no_color,expected_color", [

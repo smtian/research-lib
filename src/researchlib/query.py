@@ -1,16 +1,16 @@
-"""Small deterministic adapters for non-interchangeable provider query syntaxes.
+"""Small deterministic adapters and evaluator for provider query syntaxes.
 
-This is a conservative compiler, not a complete Boolean expression parser.
-Providers that accept Boolean syntax receive it directly; plain search endpoints
-receive positive terms only. The original query is preserved for local ranking.
+Providers that accept Boolean syntax (OpenAlex, PubMed, Europe PMC, arXiv)
+receive Boolean expressions directly; plain-text endpoints (Crossref,
+OpenAlex semantic search) receive positive plain terms/variants.
 """
 from __future__ import annotations
 
 import re
 
-
 _NEGATED_GROUP = re.compile(r"\b(?:AND\s+)?NOT\s*\([^()]*\)", re.I)
 _NEGATED_TOKEN = re.compile(r'\b(?:AND\s+)?NOT\s+(?:"[^"]+"|[\w.-]+)', re.I)
+_PARTS = re.compile(r'"[^"]+"|\(|\)|\b(?:AND|OR|NOT)\b|[^\s()]+', re.I)
 
 
 def positive_query(query: str) -> str:
@@ -24,21 +24,39 @@ def positive_query(query: str) -> str:
     return _NEGATED_TOKEN.sub(" ", cleaned)
 
 
-_PARTS = re.compile(r'"[^"]+"|\(|\)|\b(?:AND|OR|NOT)\b|[^\s()]+', re.I)
-
-
 def plain_query(query: str) -> str:
     """Remove Boolean syntax/negative clauses for plain-text search APIs."""
     clean = positive_query(query)
     clean = re.sub(r"\b(?:AND|OR|NOT)\b", " ", clean, flags=re.I)
-    clean = re.sub(r'[()"]', ' ', clean)
+    clean = re.sub(r'[()"]', " ", clean)
     return " ".join(clean.split())
 
 
-def arxiv_query(query: str) -> str:
-    """Compile common AND/OR/NOT expression into arXiv all: terms."""
-    if "all:" in query or "submittedDate:" in query:
-        return query  # API-native queries used by the preprint tracker
+def openalex_query(query: str) -> str:
+    """Normalize a Boolean query for OpenAlex `search=` (requires uppercase AND/OR/NOT)."""
+    tokens = _PARTS.findall(query)
+    out: list[str] = []
+    for token in tokens:
+        if token.startswith('"') and token.endswith('"'):
+            inner = " ".join(token[1:-1].split())
+            if inner:
+                out.append(f'"{inner}"')
+        elif token in {"(", ")"}:
+            out.append(token)
+        elif token.upper() in {"AND", "OR", "NOT"}:
+            out.append(token.upper())
+        else:
+            out.append(token)
+    joined = " ".join(out)
+    joined = re.sub(r"\(\s+", "(", joined)
+    joined = re.sub(r"\s+\)", ")", joined)
+    return joined.strip()
+
+
+def arxiv_query(query: str, *, field: str = "all") -> str:
+    """Compile common AND/OR/NOT expression into arXiv field-prefixed terms (all: or ti:)."""
+    if "all:" in query or "ti:" in query or "abs:" in query or "submittedDate:" in query:
+        return query  # API-native queries
     tokens = _PARTS.findall(query)
     output: list[str] = []
     previous_operand = False
@@ -67,23 +85,53 @@ def arxiv_query(query: str) -> str:
             if previous_operand:
                 output.append("AND")
             literal = token.strip('"')
-            output.append(f'all:"{literal}"')
+            output.append(f'{field}:"{literal}"')
             previous_operand = True
     return " ".join(output)
 
 
-def europe_pmc_query(query: str) -> str:
+def europe_pmc_query(query: str, *, title_only: bool = False) -> str:
     # Europe PMC uses explicit AND NOT in its Boolean query grammar.
-    return re.sub(r"(?<!AND)\s+NOT\s+", " AND NOT ", query, flags=re.I)
+    normalized = re.sub(r"(?<!AND)\s+NOT\s+", " AND NOT ", query, flags=re.I)
+    if not title_only:
+        return normalized
+    tokens = _PARTS.findall(normalized)
+    out: list[str] = []
+    for token in tokens:
+        if token in {"(", ")"} or token.upper() in {"AND", "OR", "NOT"}:
+            out.append(token.upper() if token.isalpha() else token)
+        elif ":" in token and not token.startswith('"'):
+            out.append(token)
+        else:
+            literal = token.strip('"')
+            out.append(f'TITLE:"{literal}"' if " " in literal else f"TITLE:{literal}")
+    joined = " ".join(out)
+    joined = re.sub(r"\(\s+", "(", joined)
+    joined = re.sub(r"\s+\)", ")", joined)
+    return joined.strip()
+
+
+def pubmed_query(query: str, *, field: str | None = None) -> str:
+    """Optionally tag bare/quoted terms with a PubMed field tag like Title or Title/Abstract."""
+    if not field:
+        return query
+    tokens = _PARTS.findall(query)
+    out: list[str] = []
+    for token in tokens:
+        if token in {"(", ")"} or token.upper() in {"AND", "OR", "NOT"}:
+            out.append(token.upper() if token.isalpha() else token)
+        elif "[" in token and "]" in token:
+            out.append(token)
+        else:
+            out.append(f"{token}[{field}]")
+    joined = " ".join(out)
+    joined = re.sub(r"\(\s+", "(", joined)
+    joined = re.sub(r"\s+\)", ")", joined)
+    return joined.strip()
 
 
 def plain_variants(query: str, max_variants: int = 4) -> list[str]:
-    """Turn OR-heavy Boolean strings into bounded simple searches.
-
-    Search engines such as OpenAlex/Crossref do not consistently interpret the
-    Boolean grouping used for PubMed; joining all synonyms loses recall.
-    A bounded round-robin set of AND combinations avoids a Cartesian explosion.
-    """
+    """Turn OR-heavy Boolean strings into bounded simple searches for plain-text APIs."""
     cleaned = positive_query(query)
     groups = list(re.finditer(r"\(([^()]*)\)", cleaned))
     alternatives: list[list[str]] = []
@@ -116,3 +164,85 @@ def plain_variants(query: str, max_variants: int = 4) -> list[str]:
         if value and value not in results:
             results.append(value)
     return results
+
+
+def matches_boolean_query(text: str, query: str) -> bool:
+    """Evaluate a Boolean query (AND/OR/NOT, parentheses, quoted phrases) against text.
+
+    Precedence: NOT > AND (explicit or implicit) > OR.
+    Falls back to positive term matching if the query has malformed syntax.
+    """
+    tokens = _PARTS.findall(query)
+    if not tokens:
+        return True
+    haystack = " ".join(text.casefold().split())
+
+    def term_matches(raw: str) -> bool:
+        phrase = " ".join(raw.strip('"').casefold().split())
+        if not phrase:
+            return True
+        if " " in phrase or "-" in phrase:
+            return phrase in haystack
+        return re.search(rf"\b{re.escape(phrase)}\b", haystack) is not None
+
+    pos = 0
+
+    def peek() -> str | None:
+        return tokens[pos] if pos < len(tokens) else None
+
+    def parse_or() -> bool:
+        nonlocal pos
+        left = parse_and()
+        while (tok := peek()) is not None and tok.upper() == "OR":
+            pos += 1
+            right = parse_and()
+            left = left or right
+        return left
+
+    def parse_and() -> bool:
+        nonlocal pos
+        left = parse_not()
+        while (tok := peek()) is not None:
+            upper = tok.upper()
+            if upper == "AND":
+                pos += 1
+                right = parse_not()
+                left = left and right
+            elif upper == "OR" or tok == ")":
+                break
+            else:
+                # Implicit AND between adjacent terms / NOT / parenthesized groups.
+                right = parse_not()
+                left = left and right
+        return left
+
+    def parse_not() -> bool:
+        nonlocal pos
+        if (tok := peek()) is not None and tok.upper() == "NOT":
+            pos += 1
+            return not parse_not()
+        return parse_primary()
+
+    def parse_primary() -> bool:
+        nonlocal pos
+        tok = peek()
+        if tok is None:
+            return True
+        if tok == "(":
+            pos += 1
+            val = parse_or()
+            if peek() == ")":
+                pos += 1
+            return val
+        if tok == ")":
+            pos += 1
+            return True
+        pos += 1
+        return term_matches(tok)
+
+    try:
+        return parse_or()
+    except Exception:
+        cleaned = plain_query(query).casefold()
+        words = re.findall(r"[\w-]{2,}", cleaned)
+        return any(w in haystack for w in words) if words else True

@@ -24,7 +24,7 @@ class EuropePMCProvider(Provider):
         *,
         per_page: int | None = None,
     ) -> DiscoveryPage:
-        actual = europe_pmc_query(query)
+        actual = europe_pmc_query(query, title_only=(filters.scope == "title"))
         start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
         end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
         if start_date or end_date:
@@ -67,6 +67,7 @@ class EuropePMCProvider(Provider):
         end_date: str,
         *,
         query: str | None = None,
+        scope: str = "title_abstract",
         limit: int = 50,
     ) -> DiscoveryPage:
         """Server-side keyword + date-window preprint search for bioRxiv/medRxiv."""
@@ -77,7 +78,7 @@ class EuropePMCProvider(Provider):
             f"FIRST_PDATE:[{start_date} TO {end_date}]",
         ]
         if query and query.strip():
-            clauses.insert(0, f"({europe_pmc_query(query)})")
+            clauses.insert(0, f"({europe_pmc_query(query, title_only=(scope == 'title'))})")
         actual = " AND ".join(clauses)
         params = {
             "query": actual,

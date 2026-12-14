@@ -31,7 +31,7 @@ class ArxivProvider(Provider):
     ) -> DiscoveryPage:
         clauses: list[str] = []
         if query and query.strip():
-            compiled = arxiv_query(query)
+            compiled = arxiv_query(query, field="ti" if filters.scope == "title" else "all")
             if compiled:
                 clauses.append(f"({compiled})")
         if filters.category:

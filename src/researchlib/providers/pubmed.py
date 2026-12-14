@@ -6,6 +6,7 @@ from typing import Any
 
 from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
+from ..query import pubmed_query
 from .base import Provider
 from .utils import normalize_doi, normalize_pmcid, normalize_pmid, provenance, year_from
 
@@ -51,7 +52,8 @@ class PubMedProvider(Provider):
         *,
         per_page: int | None = None,
     ) -> DiscoveryPage:
-        terms = [query]
+        field = "Title" if filters.scope == "title" else ("Title/Abstract" if filters.scope == "title_abstract" else None)
+        terms = [pubmed_query(query, field=field)]
         terms.extend(f'"{mesh}"[MeSH Terms]' for mesh in filters.mesh)
         if filters.author:
             terms.append(f'"{filters.author}"[Author]')

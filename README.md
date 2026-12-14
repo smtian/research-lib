@@ -86,12 +86,12 @@ Example MCP host config:
 
 | Tool | Key Arguments | Purpose |
 |---|---|---|
-| `search_papers` | `query`, `sources`, `mode="quick"\|"deep"`, `sort="relevance"\|"recent"\|"citations"`, `limit=10`, `from_year`, `to_year`, `from_date`, `to_date`, `author`, `venue`, `include_preprints=True`, `output="compact"\|"full"` | Faithful multi-source literature search; compact by default (null fields omitted) |
+| `search_papers` | `query`, `sources`, `scope="title_abstract"\|"title_abstract_keywords"\|"title"\|"all"\|"semantic"`, `mode="quick"\|"deep"`, `sort="relevance"\|"recent"\|"citations"`, `limit=10`, `from_year`, `to_year`, `from_date`, `to_date`, `author`, `venue`, `include_preprints=True`, `output="compact"\|"full"` | Faithful multi-source literature search; defaults to title+abstract scope and compact output |
 | `get_papers` | `identifiers: list[str]` (1–15), `output="full"\|"compact"` | Verified metadata and available abstracts for DOI, PMID, OpenAlex, or arXiv IDs (replaces legacy `get_paper_details` + `lookup_doi`) |
 | `get_related_papers` | `identifier`, `direction="both"\|"references"\|"citations"`, `sort="citations"\|"recent"`, `limit=10`, `from_year`, `output="compact"\|"full"` | Outgoing references and/or incoming citing works via OpenAlex for any supported ID |
-| `track_venues` | `days=7`, `venues`, `query`, `from_date`, `to_date`, `article_types="articles"\|"all"`, `limit=20`, `output="compact"\|"full"` | Recent journal articles by any journal name(s), alias(es), slug(s), or ISSN(s), with optional keyword filter |
-| `track_preprints` | `days=7`, `query`, `sources`, `categories`, `from_date`, `to_date`, `limit=20`, `output="compact"\|"full"` | Recent arXiv, bioRxiv, and medRxiv preprints by free query and/or category |
-| `track_watchlist` | `name`, `venues`, `days`, `from_date`, `to_date`, `limit`, `output="compact"\|"full"` | One-click execution of a configured preset in `watchlists.yml` (optionally overriding `venues`) |
+| `track_venues` | `days=7`, `venues`, `query`, `scope="title_abstract"`, `from_date`, `to_date`, `article_types="articles"\|"all"`, `limit=20`, `output="compact"\|"full"` | Recent journal articles by any journal name(s), alias(es), slug(s), or ISSN(s), with optional keyword filter |
+| `track_preprints` | `days=7`, `query`, `scope="title_abstract"`, `sources`, `categories`, `from_date`, `to_date`, `limit=20`, `output="compact"\|"full"` | Recent arXiv, bioRxiv, and medRxiv preprints by free query and/or category |
+| `track_watchlist` | `name`, `venues`, `scope`, `days`, `from_date`, `to_date`, `limit`, `output="compact"\|"full"` | One-click execution of a configured preset in `watchlists.yml` (optionally overriding `venues` or `scope`) |
 | `list_config` | `section="all"\|"venues"\|"watchlists"\|"providers"` | Inspect configured venue shortcuts (ISSNs), watchlists, and enabled providers |
 
 Accepted identifier formats for `get_papers` and `get_related_papers`:
@@ -152,6 +152,7 @@ Run `rlib --help` or `rlib <command> --help` at any time for inline help.
 | `--format` | `-f` | `text` | Output format: `text`, `markdown`, `bibtex`, or `json` (`venues`/`watchlists`/`doctor` support `text\|json`) |
 | `--output` | — | `compact` (`full` for `get`) | Record detail level: `compact` (omits abstracts & null fields) or `full` (complete metadata & abstracts) |
 | `--abstract` | — | `false` | Print abstracts in `text` / `markdown` output (automatically implies `--output full`) |
+| `--scope` | — | `title_abstract` | Search field scope (`search` / `track` / `watch`): `title_abstract` (title+abstract), `title_abstract_keywords`, `title`, `all` (includes fulltext on OpenAlex), or `semantic` |
 
 #### Per-command arguments and options
 

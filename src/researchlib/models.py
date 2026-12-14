@@ -60,6 +60,7 @@ class SearchFilters(BaseModel):
     include_preprints: bool = True
     mesh: list[str] = Field(default_factory=list)
     semantic: bool = False
+    scope: str = "title_abstract"
     sort: str = "relevance"
 
     @property
@@ -82,6 +83,7 @@ class RealtimeSearchResult(BaseModel):
     status: str = "ok"
     query: str
     sources: list[str] = Field(default_factory=list)
+    scope: str = "title_abstract"
     sort: str = "relevance"
     generated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     returned: int = 0

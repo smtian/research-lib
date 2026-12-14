@@ -8,7 +8,7 @@ import httpx
 
 from ..http import HTTPClient
 from ..models import DiscoveryPage, PaperRecord, SearchFilters
-from ..query import plain_query
+from ..query import openalex_query, plain_query
 from ..venues import Venue, normalize_issn, normalize_venue_name
 from .base import Provider
 from .utils import (
@@ -38,6 +38,15 @@ OPENALEX_SELECT = (
 )
 
 
+OPENALEX_SCOPE_PARAMS = {
+    "title_abstract": "search.title_and_abstract",
+    "title_abstract_keywords": "search.title_abstract_keywords",
+    "title": "search.title",
+    "all": "search",
+    "semantic": "search.semantic",
+}
+
+
 class OpenAlexProvider(Provider):
     name = "openalex"
     url = "https://api.openalex.org/works"
@@ -62,11 +71,13 @@ class OpenAlexProvider(Provider):
         *,
         per_page: int | None = None,
     ) -> DiscoveryPage:
-        semantic = filters.semantic
+        semantic = filters.semantic or filters.scope == "semantic"
+        search_param = "search.semantic" if semantic else OPENALEX_SCOPE_PARAMS.get(filters.scope, "search.title_and_abstract")
         requested_page_size = min(per_page or self.per_page, 100)
         effective_page_size = min(requested_page_size, 50) if semantic else requested_page_size
+        compiled = plain_query(query) if semantic else openalex_query(query)
         params: dict[str, Any] = {
-            "search.semantic" if semantic else "search": plain_query(query),
+            search_param: compiled,
             "per-page": effective_page_size,
             "select": OPENALEX_SELECT,
             **self._request_params(),
@@ -83,10 +94,14 @@ class OpenAlexProvider(Provider):
                 params["sort"] = "cited_by_count:desc"
         clauses = []
         if semantic:
-            if filters.from_year:
-                clauses.append(f"publication_year:>{filters.from_year - 1}")
-            if filters.to_year:
-                clauses.append(f"publication_year:<{filters.to_year + 1}")
+            from_y = filters.from_year or (int(filters.start_date[:4]) if filters.start_date else None)
+            to_y = filters.to_year or (int(filters.end_date[:4]) if filters.end_date else None)
+            if from_y:
+                clauses.append(f"publication_year:>{from_y - 1}")
+            if to_y:
+                clauses.append(f"publication_year:<{to_y + 1}")
+            if filters.venue_issns:
+                clauses.append(f"primary_location.source.issn:{'|'.join(filters.venue_issns)}")
         else:
             start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
             end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
@@ -120,7 +135,7 @@ class OpenAlexProvider(Provider):
             records=records,
             next_cursor=next_cursor,
             done=not next_cursor,
-            actual_query=params.get("search.semantic") or params.get("search", query),
+            actual_query=compiled,
         )
 
     def resolve_venue(self, name: str) -> Venue | None:
@@ -168,31 +183,45 @@ class OpenAlexProvider(Provider):
         end_date: str,
         *,
         query: str | None = None,
+        scope: str = "title_abstract",
         article_types: str = "articles",
         limit: int = 50,
     ) -> tuple[list[PaperRecord], int]:
         """Fetch recent works across multiple ISSNs in a single sorted request."""
-        clauses = [
-            f"primary_location.source.issn:{'|'.join(issns)}",
-            f"from_publication_date:{start_date}",
-            f"to_publication_date:{end_date}",
-        ]
+        semantic = bool(query and query.strip() and scope == "semantic")
+        clauses = [f"primary_location.source.issn:{'|'.join(issns)}"]
+        if semantic:
+            clauses.append(f"publication_year:>{int(start_date[:4]) - 1}")
+            clauses.append(f"publication_year:<{int(end_date[:4]) + 1}")
+        else:
+            clauses.append(f"from_publication_date:{start_date}")
+            clauses.append(f"to_publication_date:{end_date}")
         if article_types == "articles":
             clauses.append("type:article")
         params: dict[str, Any] = {
             **self._request_params(),
             "filter": ",".join(clauses),
-            "sort": "publication_date:desc",
-            "per-page": min(max(limit, 1), 100),
-            "page": 1,
+            "per-page": min(max(limit, 1), 50 if semantic else 100),
             "select": OPENALEX_SELECT,
         }
+        if not semantic:
+            params["sort"] = "publication_date:desc"
+            params["page"] = 1
         if query and query.strip():
-            params["search"] = plain_query(query)
-        data = self.http.get(self.name, self.url, params=params, min_interval=0.1).json()
+            search_param = OPENALEX_SCOPE_PARAMS.get(scope, "search.title_and_abstract")
+            params[search_param] = plain_query(query) if semantic else openalex_query(query)
+        data = self.http.get(
+            self.name, self.url, params=params, min_interval=1.0 if semantic else 0.1
+        ).json()
         meta = data.get("meta") or {}
         total = int(meta.get("count", len(data.get("results", []))) or 0)
         records = [self._parse(item, i + 1) for i, item in enumerate(data.get("results", []))]
+        if semantic:
+            # Semantic API only supports year-level filters; enforce exact window locally.
+            records = [
+                r for r in records
+                if r.published_date and start_date <= r.published_date[:10] <= end_date
+            ]
         return records, total
 
     def enrich(self, identifiers: list[dict[str, str]]) -> list[PaperRecord]:

@@ -128,6 +128,8 @@ def test_preprint_tracking_uses_europe_pmc_for_rxiv_keyword_search(monkeypatch, 
 
 
 def test_watchlist_merges_venues_and_preprints(monkeypatch, http_settings):
+    from researchlib.watchlists import Watchlist
+
     def oa_track(self, issns, start_date, end_date, **kwargs):
         return [PaperRecord(title="Published microprotein", doi="10.1038/mp1", published_date="2026-11-12", publication_status="published", source="openalex")], 1
 
@@ -152,11 +154,49 @@ def test_watchlist_merges_venues_and_preprints(monkeypatch, http_settings):
     http = _offline_http(http_settings)
     try:
         tracker = RealtimeTracker(http, load_settings())
-        result = tracker.track_watchlist("small-orfs", days=7, today=date(2026, 11, 12))
+        tracker.watchlists["fixture-wl"] = Watchlist(
+            slug="fixture-wl",
+            name="Fixture Watchlist",
+            query='"small ORF" OR microprotein',
+            venues=["Nature", "Bioinformatics", "Science", "Cell", "Genome Biology", "Genome Research"],
+            preprint_sources=["biorxiv", "arxiv"],
+            days=7,
+        )
+        result = tracker.track_watchlist("fixture-wl", days=7, today=date(2026, 11, 12))
         assert result.source_type == "watchlist"
-        assert result.watchlist == "small-orfs"
+        assert result.watchlist == "fixture-wl"
         # Published paper and its bioRxiv preprint share published_doi -> deduplicated!
         assert result.unique_candidates == 2
         assert [p.title for p in result.results] == ["Published microprotein", "ArXiv sORF"]
+    finally:
+        http.close()
+
+
+def test_openalex_track_venues_preserves_boolean_or_query(http_settings):
+    """Regression: track_venues defaults to search.title_and_abstract and supports switching scope."""
+    seen = []
+
+    def handler(req):
+        seen.append(dict(req.url.params))
+        return httpx.Response(200, json={"meta": {"count": 1}, "results": [
+            {"id": "https://openalex.org/W1", "title": "MGnify update", "publication_date": "2026-11-10"},
+        ]}, request=req)
+
+    http = HTTPClient(http_settings, transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    try:
+        q = '(("gene catalog" or "gene catalogue") and microbial) or (GMGC or MGnify)'
+        expected = '(("gene catalog" OR "gene catalogue") AND microbial) OR (GMGC OR MGnify)'
+        records, total = OpenAlexProvider(http).track_venues(["0305-1048"], "2026-11-01", "2026-11-30", query=q)
+        assert total == 1 and len(records) == 1
+        assert seen[0]["search.title_and_abstract"] == expected
+
+        OpenAlexProvider(http).track_venues(["0305-1048"], "2026-11-01", "2026-11-30", query=q, scope="title_abstract_keywords")
+        assert seen[1]["search.title_abstract_keywords"] == expected
+
+        OpenAlexProvider(http).track_venues(["0305-1048"], "2026-11-01", "2026-11-30", query=q, scope="title")
+        assert seen[2]["search.title"] == expected
+
+        OpenAlexProvider(http).track_venues(["0305-1048"], "2026-11-01", "2026-11-30", query=q, scope="all")
+        assert seen[3]["search"] == expected
     finally:
         http.close()

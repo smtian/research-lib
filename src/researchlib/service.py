@@ -5,7 +5,7 @@ import math
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
-from .config import DEFAULT_PROVIDERS, ProviderSettings, Settings
+from .config import DEFAULT_PROVIDERS, VALID_SEARCH_SCOPES, ProviderSettings, Settings
 from .http import HTTPClient
 from .merge import merge_records
 from .models import PaperRecord, RealtimeSearchResult, SearchFilters
@@ -120,6 +120,8 @@ class SearchService:
         if not queries:
             raise ValueError("a non-empty query is required")
         filters = (filters or SearchFilters()).model_copy(update={"sort": sort})
+        if filters.scope not in VALID_SEARCH_SCOPES:
+            raise ValueError(f"unsupported scope: {filters.scope}; available: {', '.join(VALID_SEARCH_SCOPES)}")
         if filters.from_year and filters.to_year and filters.from_year > filters.to_year:
             raise ValueError("from_year must be <= to_year")
         if filters.start_date and filters.end_date and filters.start_date > filters.end_date:
@@ -182,6 +184,7 @@ class SearchService:
             status=status,
             query=queries[0] if len(queries) == 1 else " | ".join(queries),
             sources=[p.name for p in providers],
+            scope=filters.scope,
             sort=sort,
             returned=len(shown),
             raw_candidates=len(collected),
@@ -197,12 +200,17 @@ class SearchService:
         self, provider, queries: list[str], quota: int, filters: SearchFilters, mode: str = "quick",
     ) -> ProviderResult:
         result = ProviderResult()
-        semantic_enabled = mode == "deep" and provider.name == "openalex" and getattr(provider, "semantic_search", False)
+        semantic_enabled = (
+            mode == "deep"
+            and provider.name == "openalex"
+            and getattr(provider, "semantic_search", False)
+            and filters.scope != "semantic"
+        )
         semantic_quota = min(50, max(1, quota // 4)) if semantic_enabled else 0
         normal_quota = max(1, quota - semantic_quota)
         provider_queries: list[tuple[str, str]] = []
         for query_index, query in enumerate(queries):
-            if provider.name in {"crossref", "openalex"}:
+            if provider.name == "crossref":
                 variants = plain_variants(query, max_variants=3 if mode == "quick" else 6)
                 provider_queries.extend((f"q{query_index + 1}v{i + 1}", variant) for i, variant in enumerate(variants))
             else:

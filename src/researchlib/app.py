@@ -7,7 +7,7 @@ import re
 from functools import lru_cache
 from typing import Any, Literal
 
-from .config import load_settings
+from .config import VALID_SEARCH_SCOPES, load_settings
 from .details import DetailsService, compact_paper
 from .http import HTTPClient
 from .models import RealtimeSearchResult, RelatedPapersResult, SearchFilters, TrackResult
@@ -67,10 +67,14 @@ def _related_payload(result: RelatedPapersResult, output: str) -> dict[str, Any]
     return data
 
 
+ScopeLiteral = Literal["title_abstract", "title_abstract_keywords", "title", "all", "semantic"]
+
+
 def search_papers(
     query: str,
     *,
     sources: list[str] | None = None,
+    scope: ScopeLiteral | None = None,
     mode: Literal["quick", "deep"] = "quick",
     sort: Literal["relevance", "recent", "citations"] = "relevance",
     limit: int = 10,
@@ -88,6 +92,8 @@ def search_papers(
         return {"status": "invalid", "error": "query must be non-empty"}
     if output not in {"compact", "full"}:
         return {"status": "invalid", "error": "output must be compact or full"}
+    if scope is not None and scope not in VALID_SEARCH_SCOPES:
+        return {"status": "invalid", "error": f"unsupported scope: {scope}; available: {', '.join(VALID_SEARCH_SCOPES)}"}
     if from_year and to_year and from_year > to_year:
         return {"status": "invalid", "error": "from_year must be <= to_year"}
     try:
@@ -99,6 +105,7 @@ def search_papers(
         registry = build_registry(settings, _shared_http(), sources=sources)
     except ValueError as exc:
         return {"status": "invalid", "error": str(exc)}
+    effective_scope = scope or settings.search.default_scope
 
     raw_venues: list[str] = []
     if isinstance(venue, str):
@@ -142,6 +149,7 @@ def search_papers(
         venues=venue_names,
         venue_issns=venue_issns,
         include_preprints=include_preprints,
+        scope=effective_scope,
         sort=sort,
     )
     try:
@@ -198,6 +206,7 @@ def track_venues(
     days: int = 7,
     venues: list[str] | None = None,
     query: str | None = None,
+    scope: ScopeLiteral | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
     article_types: Literal["articles", "all"] = "articles",
@@ -214,6 +223,7 @@ def track_venues(
             days=max(days, 1),
             venues=venues,
             query=query,
+            scope=scope,
             from_date=from_date,
             to_date=to_date,
             article_types=article_types,
@@ -229,6 +239,7 @@ def track_preprints(
     *,
     days: int = 7,
     query: str | None = None,
+    scope: ScopeLiteral | None = None,
     sources: list[str] | None = None,
     categories: list[str] | None = None,
     from_date: str | None = None,
@@ -245,6 +256,7 @@ def track_preprints(
         result = RealtimeTracker(_shared_http(), settings).track_preprints(
             days=max(days, 1),
             query=query,
+            scope=scope,
             sources=sources,
             categories=categories,
             from_date=from_date,
@@ -261,6 +273,7 @@ def track_watchlist(
     name: str,
     *,
     venues: list[str] | None = None,
+    scope: ScopeLiteral | None = None,
     days: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
@@ -276,6 +289,7 @@ def track_watchlist(
         result = RealtimeTracker(_shared_http(), settings).track_watchlist(
             name,
             venues=venues,
+            scope=scope,
             days=max(days, 1) if days is not None else None,
             from_date=from_date,
             to_date=to_date,

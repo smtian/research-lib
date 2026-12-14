@@ -5,7 +5,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 
-from .config import DEFAULT_PREPRINT_SOURCES, Settings
+from .config import DEFAULT_PREPRINT_SOURCES, VALID_SEARCH_SCOPES, Settings
 from .http import HTTPClient
 from .merge import merge_records
 from .models import PaperRecord, SearchFilters, TrackResult
@@ -16,7 +16,7 @@ from .providers.crossref import CrossrefProvider
 from .providers.europe_pmc import EuropePMCProvider
 from .providers.openalex import OpenAlexProvider
 from .providers.utils import parse_iso_date
-from .query import plain_query
+from .query import matches_boolean_query
 from .venues import Venue, find_venue, load_venues
 from .watchlists import load_watchlists
 
@@ -40,14 +40,10 @@ def resolve_date_window(
     return start.isoformat(), end.isoformat()
 
 
-def _matches_query_locally(record: PaperRecord, query: str) -> bool:
-    """Fallback local filter when an upstream endpoint (e.g. bioRxiv API) lacks search."""
-    cleaned = plain_query(query).casefold()
-    terms = [t for t in re.findall(r"[\w-]{2,}", cleaned)]
-    if not terms:
-        return True
-    haystack = f"{record.title} {record.abstract or ''}".casefold()
-    return any(term in haystack for term in terms)
+def _matches_query_locally(record: PaperRecord, query: str, *, title_only: bool = False) -> bool:
+    """Evaluate a Boolean query locally when an upstream endpoint lacks Boolean search."""
+    haystack = record.title if title_only else f"{record.title} {record.abstract or ''}"
+    return matches_boolean_query(haystack, query)
 
 
 def _sort_newest(papers: list[PaperRecord]) -> list[PaperRecord]:
@@ -104,6 +100,7 @@ class RealtimeTracker:
         days: int = 7,
         venues: list[str] | None = None,
         query: str | None = None,
+        scope: str | None = None,
         from_date: str | None = None,
         to_date: str | None = None,
         article_types: str = "articles",
@@ -113,6 +110,9 @@ class RealtimeTracker:
     ) -> TrackResult:
         if article_types not in {"articles", "all"}:
             raise ValueError("article_types must be articles or all")
+        effective_scope = scope or self.settings.search.default_scope
+        if effective_scope not in VALID_SEARCH_SCOPES:
+            raise ValueError(f"unsupported scope: {effective_scope}; available: {', '.join(VALID_SEARCH_SCOPES)}")
         start, end = resolve_date_window(days=days, from_date=from_date, to_date=to_date, today=today)
         selected = self._resolve_requested_venues(venues, on_progress=on_progress)
         if not selected:
@@ -124,10 +124,10 @@ class RealtimeTracker:
         failures: dict[str, str] = {}
         has_more = False
 
-        # Batch via OpenAlex (supports multi-ISSN filtering, newest-first sorting, abstracts, and keywords).
+        # Batch via OpenAlex (supports up to 50 pipe-separated ISSNs, Boolean search, and newest-first sort).
         openalex_ok = False
         openalex = OpenAlexProvider(self.http)
-        chunk_size = 25
+        chunk_size = 50
         emit_progress(on_progress, f"Tracking {len(selected)} venue(s) via OpenAlex ({start}..{end})...")
         for idx in range(0, len(issns), chunk_size):
             chunk = issns[idx : idx + chunk_size]
@@ -137,6 +137,7 @@ class RealtimeTracker:
                     start,
                     end,
                     query=query,
+                    scope=effective_scope,
                     article_types=article_types,
                     limit=min(max(clamped_limit * 2, 40), 100),
                 )
@@ -171,6 +172,7 @@ class RealtimeTracker:
                         end,
                         per_job_quota,
                         query=query,
+                        scope=effective_scope,
                         article_types=article_types,
                     ): (item, issn)
                     for item, issn in cr_jobs
@@ -215,6 +217,7 @@ class RealtimeTracker:
         quota: int,
         *,
         query: str | None = None,
+        scope: str = "title_abstract",
         article_types: str = "articles",
     ) -> tuple[list[PaperRecord], bool]:
         rows = min(venue.fetch.rows, quota)
@@ -229,6 +232,7 @@ class RealtimeTracker:
                 cursor=cursor,
                 rows=rows,
                 query=query,
+                scope=scope,
                 article_types=article_types,
             )
             records.extend(page.records[: max(0, quota - len(records))])
@@ -244,6 +248,7 @@ class RealtimeTracker:
         *,
         days: int = 7,
         query: str | None = None,
+        scope: str | None = None,
         sources: list[str] | None = None,
         categories: list[str] | None = None,
         from_date: str | None = None,
@@ -252,6 +257,9 @@ class RealtimeTracker:
         today: date | None = None,
         on_progress: ProgressCallback | None = None,
     ) -> TrackResult:
+        effective_scope = scope or self.settings.search.default_scope
+        if effective_scope not in VALID_SEARCH_SCOPES:
+            raise ValueError(f"unsupported scope: {effective_scope}; available: {', '.join(VALID_SEARCH_SCOPES)}")
         start, end = resolve_date_window(days=days, from_date=from_date, to_date=to_date, today=today)
         requested = list(
             dict.fromkeys(
@@ -280,11 +288,11 @@ class RealtimeTracker:
             for source in requested:
                 if source == "arxiv":
                     futures[
-                        executor.submit(self._arxiv_job, query, cat_list, start, end, per_source_quota)
+                        executor.submit(self._arxiv_job, query, cat_list, start, end, per_source_quota, effective_scope)
                     ] = source
                 else:
                     futures[
-                        executor.submit(self._rxiv_job, source, query, cat_list, start, end, per_source_quota)
+                        executor.submit(self._rxiv_job, source, query, cat_list, start, end, per_source_quota, effective_scope)
                     ] = source
             for future in as_completed(futures):
                 source = futures[future]
@@ -318,7 +326,13 @@ class RealtimeTracker:
         )
 
     def _arxiv_job(
-        self, query: str | None, categories: list[str], start: str, end: str, quota: int
+        self,
+        query: str | None,
+        categories: list[str],
+        start: str,
+        end: str,
+        quota: int,
+        scope: str = "title_abstract",
     ) -> tuple[list[PaperRecord], bool]:
         page_size = min(self.settings.tracking.arxiv_page_size, quota)
         provider = ArxivProvider(self.http, page_size, self.settings.tracking.arxiv_min_interval)
@@ -326,6 +340,7 @@ class RealtimeTracker:
             start_date=start,
             end_date=end,
             category=",".join(categories) if categories else None,
+            scope=scope,
             sort="recent",
         )
         records: list[PaperRecord] = []
@@ -348,13 +363,14 @@ class RealtimeTracker:
         start: str,
         end: str,
         quota: int,
+        scope: str = "title_abstract",
     ) -> tuple[list[PaperRecord], bool]:
         # When a keyword query is given (and no bioRxiv-specific category filter), use Europe PMC
         # for full-window server-side search so recent preprints are not missed by pagination caps.
         if query and query.strip() and not categories:
             try:
                 page = EuropePMCProvider(self.http).track_preprints(
-                    source, start, end, query=query, limit=quota
+                    source, start, end, query=query, scope=scope, limit=quota
                 )
                 return page.records[:quota], not page.done
             except Exception:
@@ -372,7 +388,7 @@ class RealtimeTracker:
         for _ in range(self.settings.tracking.max_pages_per_source):
             page = provider.discover("", filters, cursor)
             for record in page.records:
-                if query and query.strip() and not _matches_query_locally(record, query):
+                if query and query.strip() and not _matches_query_locally(record, query, title_only=(scope == "title")):
                     continue
                 records.append(record)
                 if len(records) >= quota:
@@ -387,6 +403,7 @@ class RealtimeTracker:
         name: str,
         *,
         venues: list[str] | None = None,
+        scope: str | None = None,
         days: int | None = None,
         from_date: str | None = None,
         to_date: str | None = None,
@@ -399,6 +416,9 @@ class RealtimeTracker:
             available = ", ".join(sorted(self.watchlists)) or "(none)"
             raise ValueError(f"unknown watchlist: {name}; available: {available}")
         wl = self.watchlists[slug]
+        effective_scope = scope or wl.scope or self.settings.search.default_scope
+        if effective_scope not in VALID_SEARCH_SCOPES:
+            raise ValueError(f"unsupported scope: {effective_scope}; available: {', '.join(VALID_SEARCH_SCOPES)}")
         effective_days = days if days is not None else wl.days
         effective_limit = min(max(limit if limit is not None else (wl.limit or 20), 1), 100)
         effective_venues = venues if venues is not None else (wl.venues or None)
@@ -414,6 +434,7 @@ class RealtimeTracker:
                     days=effective_days,
                     venues=effective_venues,
                     query=wl.query,
+                    scope=effective_scope,
                     from_date=start,
                     to_date=end,
                     limit=effective_limit,
@@ -426,6 +447,7 @@ class RealtimeTracker:
                 lambda: self.track_preprints(
                     days=effective_days,
                     query=wl.query,
+                    scope=effective_scope,
                     sources=wl.preprint_sources or None,
                     categories=wl.categories or None,
                     from_date=start,
@@ -441,6 +463,7 @@ class RealtimeTracker:
                 lambda: self.track_preprints(
                     days=effective_days,
                     query=wl.query,
+                    scope=effective_scope,
                     from_date=start,
                     to_date=end,
                     limit=effective_limit,

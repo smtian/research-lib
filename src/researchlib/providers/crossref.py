@@ -36,8 +36,9 @@ class CrossrefProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         rows = min(per_page or self.per_page, 1000)
+        query_param = "query.title" if filters.scope == "title" else "query.bibliographic"
         params: dict[str, Any] = {
-            "query.bibliographic": plain_query(query),
+            query_param: plain_query(query),
             "rows": rows,
             "cursor": cursor or "*",
             "select": "DOI,title,author,published,published-print,published-online,container-title,type,abstract,URL",
@@ -105,6 +106,7 @@ class CrossrefProvider(Provider):
         from_index_date: str | None = None,
         rows: int | None = None,
         query: str | None = None,
+        scope: str = "title_abstract",
         article_types: str = "articles",
     ) -> DiscoveryPage:
         clauses = [f"from-pub-date:{start_date}", f"until-pub-date:{end_date}"]
@@ -122,7 +124,8 @@ class CrossrefProvider(Provider):
             "select": "DOI,title,author,published,published-print,published-online,container-title,type,abstract,URL,ISSN,indexed",
         }
         if query and query.strip():
-            params["query.bibliographic"] = plain_query(query)
+            query_param = "query.title" if scope == "title" else "query.bibliographic"
+            params[query_param] = plain_query(query)
         message = self.http.get(
             self.name, endpoint, params=params, headers=self._headers(), min_interval=0.05
         ).json()["message"]

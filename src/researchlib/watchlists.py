@@ -11,6 +11,7 @@ class Watchlist(BaseModel):
     name: str
     description: str | None = None
     query: str | None = None
+    scope: str | None = None
     venues: list[str] = Field(default_factory=list)
     preprint_sources: list[str] = Field(default_factory=list)
     categories: list[str] = Field(default_factory=list)

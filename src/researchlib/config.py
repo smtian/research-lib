@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 
 DEFAULT_PROVIDERS = ("openalex", "europe_pmc", "pubmed", "crossref", "arxiv")
 DEFAULT_PREPRINT_SOURCES = ("arxiv", "biorxiv", "medrxiv")
+VALID_SEARCH_SCOPES = ("title_abstract", "title_abstract_keywords", "title", "all", "semantic")
+DEFAULT_SEARCH_SCOPE = "title_abstract"
 
 
 class HTTPSettings(BaseModel):
@@ -35,6 +37,7 @@ class SearchSettings(BaseModel):
     deep_candidate_limit: int = 1500
     max_pages_per_query: int = 5
     default_limit: int = 10
+    default_scope: str = DEFAULT_SEARCH_SCOPE
 
 
 class TrackingSettings(BaseModel):

@@ -3,7 +3,6 @@ watchlists:
   # ==================================================
   # PROJECT 1: GMGCv2
   # ==================================================
-
   gmgc-resources:
     name: Microbial Gene Catalogues & Resources
     description: >
@@ -11,23 +10,19 @@ watchlists:
       metagenomic databases, reference resources,
       and microbial data integration.
     query: >-
-      ("gene catalog" OR "gene catalogue"
-      OR "protein catalog" OR "protein catalogue"
-      OR "gene database" OR "protein sequence database"
-      OR "genome catalog" OR "genome catalogue"
-      OR "metagenomic resource" OR "microbiome resource"
-      OR "non-redundant gene catalog"
-      OR "metagenomic protein database")
-      AND
-      (microbial OR microbiome OR metagenomics
-      OR metagenome OR prokaryotic)
-      OR
-      ("Global Microbial Gene Catalog"
-      OR "Global Microbial Gene Catalogue"
-      OR GMGC OR GMGCv2 OR MGnify
-      OR proGenomes OR UHGG
-      OR "planetary-scale microbiome"
-      OR "metagenomic dark matter")
+      ("microbial gene catalog" OR "microbial gene catalogue"
+      OR "metagenomic gene catalog" OR "metagenomic gene catalogue"
+      OR "microbial protein catalog" OR "microbial protein catalogue"
+      OR "metagenomic protein database" OR "metagenomic protein catalog"
+      OR "metagenomic protein catalogue" OR "Global Microbial Gene Catalog"
+      OR "Global Microbial Gene Catalogue" OR MGnify OR proGenomes
+      OR "Unified Human Gastrointestinal Genome" OR "ClusteredNR"
+      OR (SPIRE AND (metagenome OR metagenomics))
+      OR (("genome catalog" OR "genome catalogue" OR "gene catalog"
+      OR "gene catalogue" OR "protein catalog" OR "protein catalogue"
+      OR "reference genome database" OR "protein sequence database"
+      OR "metagenomic database" OR "metagenomic resource")
+      AND (microbial OR microbiome OR metagenome OR metagenomics OR prokaryotic)))
     venues:
       - Nature
       - Science
@@ -43,7 +38,7 @@ watchlists:
       - Nucleic Acids Research
       - NAR Genomics and Bioinformatics
       - Bioinformatics
-    preprint_sources: [biorxiv, arxiv]
+    preprint_sources: []
     days: 30
 
   gmgc-gene-families:
@@ -53,30 +48,18 @@ watchlists:
       gene family construction, protein annotation,
       and large-scale biological sequence search.
     query: >-
-      (("sequence clustering" OR "protein clustering"
-      OR "gene clustering" OR "homology clustering"
-      OR "gene family" OR "gene families"
-      OR "protein family" OR "protein families"
-      OR orthology OR "orthologous groups"
-      OR "sequence similarity search"
-      OR "protein similarity search"
-      OR "homology detection"
-      OR "functional annotation"
-      OR "profile HMM" OR "profile hidden Markov model"
-      OR "protein domain annotation")
-      AND
-      (algorithm OR method OR benchmark
-      OR scalability OR "large-scale"
-      OR metagenomics OR "sequence identity"
-      OR "clustering threshold"
-      OR "remote homology"))
-      OR
-      ((MMseqs2 OR DIAMOND OR HMMER OR Linclust
-      OR Foldseek OR "CD-HIT" OR eggNOG
-      OR UniRef OR "Clustered NR")
-      AND
-      (benchmark OR algorithm OR scalability
-      OR database OR clustering OR annotation))
+      ("protein sequence clustering" OR "gene sequence clustering"
+      OR "protein family clustering" OR "gene family clustering"
+      OR "protein family inference" OR "gene family inference"
+      OR "orthology inference" OR "protein sequence search"
+      OR "protein similarity search" OR "remote homology detection"
+      OR "protein sequence database" OR "profile HMM"
+      OR MMseqs2 OR Linclust OR HMMER OR Foldseek OR "CD-HIT"
+      OR eggNOG OR UniRef OR ClusteredNR
+      OR (DIAMOND AND "sequence search"))
+      AND (algorithm OR method OR benchmark OR benchmarking
+      OR scalable OR scalability OR "large-scale" OR database
+      OR clustering OR annotation)
     venues:
       - Nature Methods
       - Nature Biotechnology
@@ -92,7 +75,7 @@ watchlists:
       - Briefings in Bioinformatics
       - Protein Science
       - Cell Systems
-    preprint_sources: [biorxiv, arxiv]
+    preprint_sources: []
     days: 30
 
   gmgc-functional-ecology:
@@ -102,33 +85,19 @@ watchlists:
       gene families, habitat specificity, functional diversity,
       gene sharing, environmental adaptation, and sampling bias.
     query: >-
-      (("gene family" OR "gene families"
-      OR "protein family" OR "protein families"
-      OR "functional gene" OR "functional genes"
-      OR "gene repertoire" OR "gene content"
-      OR "gene richness" OR "gene diversity"
-      OR "functional diversity"
-      OR "functional potential"
-      OR "functional redundancy")
-      AND
-      ("habitat specificity" OR "environmental specificity"
-      OR "habitat association" OR "ecological niche"
-      OR "niche breadth" OR "niche differentiation"
-      OR biogeography OR "geographic distribution"
-      OR "global distribution" OR prevalence
-      OR ubiquity OR endemism
-      OR "environmental adaptation"
-      OR "gene sharing" OR "beta diversity"
-      OR "sampling bias" OR "phylogenetic signal")
-      AND
-      (microbial OR microbiome OR metagenome
-      OR metagenomics OR bacterial OR prokaryotic))
-      OR
-      ("microbial functional biogeography"
-      OR "functional biogeography"
-      OR "microbial gene biogeography"
-      OR "global microbiome diversity"
-      OR "microbial gene flow")
+      ("gene family" OR "gene families" OR "protein family"
+      OR "protein families" OR "gene repertoire" OR "gene content"
+      OR "gene richness" OR "gene diversity" OR "functional diversity"
+      OR "functional redundancy" OR "accessory genome" OR pangenome
+      OR "gene sharing" OR "orphan genes" OR "gene pool")
+      AND (biogeography OR "habitat specificity" OR "environmental specificity"
+      OR "habitat association" OR "ecological niche" OR "niche breadth"
+      OR "niche differentiation" OR "geographic distribution"
+      OR "global distribution" OR prevalence OR ubiquity OR endemism
+      OR "environmental adaptation" OR "habitat distribution"
+      OR "sampling bias" OR "ecological distribution" OR "gene flow")
+      AND (microbial OR microbiome OR metagenome OR metagenomics
+      OR bacterial OR archaeal OR prokaryotic)
     venues:
       - Nature
       - Science
@@ -143,7 +112,7 @@ watchlists:
       - Genome Research
       - PLOS Computational Biology
       - Gut
-    preprint_sources: [biorxiv]
+    preprint_sources: []
     days: 30
 
   # ==================================================
@@ -159,15 +128,10 @@ watchlists:
     query: >-
       ("antimicrobial peptide" OR "antimicrobial peptides"
       OR "antibacterial peptide" OR "antibacterial peptides"
-      OR bacteriocin OR bacteriocins
-      OR "host defense peptide" OR "host defence peptide")
-      AND
-      (discovery OR identification OR screening
-      OR "genome mining" OR "metagenome mining"
-      OR metagenomics OR metagenome OR microbiome
-      OR "peptide database" OR "peptide catalog"
-      OR "peptide catalogue"
-      OR characterization OR "experimental validation")
+      OR bacteriocin OR bacteriocins OR AMPSphere OR Macrel)
+      AND (metagenome OR metagenomics OR microbiome OR "genome mining"
+      OR "peptide mining" OR "peptide discovery" OR "peptide catalog"
+      OR "peptide catalogue" OR "peptide database" OR "natural peptides")
     venues:
       - Nature
       - Science
@@ -182,7 +146,7 @@ watchlists:
       - Nucleic Acids Research
       - Bioinformatics
       - Protein Science
-    preprint_sources: [biorxiv, arxiv]
+    preprint_sources: []
     days: 30
 
   amp-prediction:
@@ -195,17 +159,10 @@ watchlists:
       ("antimicrobial peptide" OR "antimicrobial peptides"
       OR "antibacterial peptide" OR "antibacterial peptides"
       OR bacteriocin OR bacteriocins)
-      AND
-      (prediction OR classification OR predictor
-      OR "computational screening"
-      OR "machine learning" OR "deep learning"
-      OR "protein language model"
-      OR "protein foundation model"
-      OR transformer OR benchmark
-      OR "training dataset" OR "negative dataset"
-      OR "data leakage" OR "independent test set"
-      OR generalization OR "sequence similarity"
-      OR "external validation")
+      AND ("activity prediction" OR "peptide prediction" OR "AMP prediction"
+      OR predictor OR classifier OR classification OR benchmark
+      OR "machine learning" OR "deep learning" OR "language model"
+      OR "training dataset" OR "negative dataset" OR "independent test set")
     venues:
       - Nature Methods
       - Nature Biotechnology
@@ -221,7 +178,7 @@ watchlists:
       - NAR Genomics and Bioinformatics
       - Protein Science
       - Cell Systems
-    preprint_sources: [biorxiv, arxiv]
+    preprint_sources: []
     days: 30
 
   # ==================================================
@@ -235,36 +192,18 @@ watchlists:
       microbial gene prediction, coding potential estimation,
       and translation initiation site prediction.
     query: >-
-      (("small ORF" OR "small ORFs"
-      OR "short ORF" OR "short ORFs"
-      OR "small open reading frame"
-      OR "short open reading frame"
-      OR smORF OR smORFs OR sORF OR sORFs
-      OR microprotein OR microproteins
-      OR micropeptide OR micropeptides
-      OR "small protein" OR "small proteins"
-      OR "short protein" OR "short proteins"
-      OR "small coding sequence"
-      OR "small ORF-encoded protein")
-      AND
-      (prediction OR identification OR annotation
-      OR classification OR "gene finding"
-      OR "gene prediction" OR "coding potential"
-      OR "machine learning" OR "deep learning"
-      OR "evolutionary conservation"
-      OR "comparative genomics" OR benchmark))
-      OR
-      (("gene prediction" OR "gene calling"
-      OR "ORF prediction" OR "coding potential"
-      OR "translation initiation site"
-      OR "coding sequence prediction")
-      AND
-      (microbial OR bacterial OR prokaryotic
-      OR metagenomic OR metagenomics)
-      AND
-      (algorithm OR predictor OR benchmark
-      OR "machine learning" OR "deep learning"
-      OR "language model"))
+      ("small ORF" OR "small ORFs" OR "short ORF" OR "short ORFs"
+      OR "small open reading frame" OR "short open reading frame"
+      OR smORF OR smORFs OR sORF OR sORFs OR "small coding sequence"
+      OR "small protein" OR "small proteins" OR "short protein"
+      OR "short proteins" OR microprotein OR microproteins)
+      AND (prediction OR "gene finding" OR "gene calling" OR "coding potential"
+      OR annotation OR identification OR benchmark)
+      AND (microbial OR bacterial OR archaeal OR prokaryotic OR metagenomics OR metagenome)
+      OR (("gene prediction" OR "gene calling" OR "ORF prediction"
+      OR "translation initiation site prediction")
+      AND (microbial OR bacterial OR archaeal OR prokaryotic OR metagenomics OR metagenome)
+      AND (algorithm OR predictor OR benchmark OR "machine learning" OR "deep learning"))
     venues:
       - Nature
       - Science
@@ -281,7 +220,7 @@ watchlists:
       - PLOS Computational Biology
       - Briefings in Bioinformatics
       - Cell Systems
-    preprint_sources: [biorxiv, arxiv]
+    preprint_sources: []
     days: 30
 
   smorf-evidence:
@@ -291,26 +230,15 @@ watchlists:
       translation evidence, ribosome profiling,
       proteogenomics, and reference datasets.
     query: >-
-      ("small ORF" OR "small ORFs"
-      OR "short ORF" OR "short ORFs"
-      OR "small open reading frame"
-      OR smORF OR smORFs OR sORF
-      OR microprotein OR microproteins
-      OR micropeptide OR micropeptides
-      OR "small protein" OR "small proteins"
-      OR "small ORF-encoded protein")
-      AND
-      ("ribosome profiling" OR "Ribo-seq"
-      OR "translation initiation"
-      OR "translation evidence"
-      OR proteogenomics OR proteomics
-      OR "mass spectrometry"
-      OR "experimental validation"
-      OR "translated ORF"
-      OR "protein catalog" OR "protein catalogue"
-      OR "reference dataset"
-      OR "comparative genomics"
-      OR "evolutionary conservation"
+      ("small ORF" OR "small ORFs" OR "short ORF" OR "short ORFs"
+      OR "small open reading frame" OR smORF OR smORFs OR sORF OR sORFs
+      OR "small protein" OR "small proteins" OR microprotein OR microproteins
+      OR micropeptide OR micropeptides)
+      AND ("ribosome profiling" OR "Ribo-seq" OR proteogenomics
+      OR "mass spectrometry" OR "translation evidence" OR "experimental validation"
+      OR "protein catalog" OR "protein catalogue" OR "evolutionary conservation"
+      OR "comparative genomics")
+      AND (microbial OR bacterial OR archaeal OR prokaryotic OR metagenome
       OR metagenomics OR microbiome)
     venues:
       - Nature
@@ -328,7 +256,7 @@ watchlists:
       - Bioinformatics
       - Protein Science
       - Cell Systems
-    preprint_sources: [biorxiv]
+    preprint_sources: []
     days: 30
 
   # ==================================================
@@ -344,34 +272,16 @@ watchlists:
       and model evaluation.
     query: >-
       ("protein language model" OR "protein language models"
-      OR "protein foundation model"
-      OR "protein foundation models"
-      OR "DNA language model"
-      OR "DNA foundation model"
-      OR "genomic language model"
-      OR "genomic foundation model"
-      OR "nucleotide language model"
-      OR "biological sequence model"
-      OR "protein representation learning"
-      OR "protein embeddings")
-      AND
-      ("gene prediction" OR "coding potential"
-      OR "ORF prediction"
-      OR "sequence classification"
-      OR "protein function prediction"
-      OR "functional annotation"
-      OR "homology detection"
-      OR "remote homology"
-      OR "sequence clustering"
-      OR "protein family"
-      OR "antimicrobial peptide"
-      OR "small protein" OR smORF
-      OR benchmark OR generalization
-      OR "data leakage"
-      OR "out-of-distribution"
-      OR "few-shot learning"
-      OR "zero-shot prediction"
-      OR "sequence length")
+      OR "protein foundation model" OR "protein foundation models"
+      OR "DNA language model" OR "genomic language model"
+      OR "nucleotide language model" OR "genomic foundation model"
+      OR "biological sequence model" OR "protein representation learning")
+      AND ("gene prediction" OR "coding potential" OR "ORF prediction"
+      OR "protein function prediction" OR "functional annotation"
+      OR "homology detection" OR "remote homology" OR "sequence clustering"
+      OR "antimicrobial peptide" OR "small protein" OR smORF
+      OR "protein benchmark" OR "sequence classification" OR "data leakage"
+      OR "out-of-distribution" OR "model generalization")
     venues:
       - Nature
       - Science
@@ -391,5 +301,5 @@ watchlists:
       - Briefings in Bioinformatics
       - Cell Systems
       - Protein Science
-    preprint_sources: [arxiv, biorxiv]
+    preprint_sources: []
     days: 30
