@@ -70,9 +70,9 @@ def test_related_papers_real_sdk_mocked_openalex(monkeypatch, http_settings):
 
 
 def test_console_entrypoint_stdio_all_seven_tools_without_external_apis():
-    entrypoint = Path(sys.executable).parent / "researchlib-mcp"
+    entrypoint = Path(sys.executable).parent / "rlib-mcp"
     if not entrypoint.exists():
-        pytest.skip("Installed researchlib-mcp entrypoint unavailable; stdio launch unverified")
+        pytest.skip("Installed rlib-mcp entrypoint unavailable; stdio launch unverified")
 
     async def run():
         params = StdioServerParameters(

@@ -64,7 +64,7 @@ To opt into OpenAlex semantic search in `mode="deep"`, set `semantic_search: tru
 Launch via stdio from an MCP client:
 
 ```bash
-researchlib-mcp
+rlib-mcp
 ```
 
 Example MCP host config:
@@ -73,7 +73,7 @@ Example MCP host config:
 {
   "mcpServers": {
     "researchlib": {
-      "command": "/absolute/path/to/.venv/bin/researchlib-mcp",
+      "command": "/absolute/path/to/.venv/bin/rlib-mcp",
       "env": {
         "CONTACT_EMAIL": "you@example.org"
       }
@@ -114,34 +114,34 @@ The CLI sits directly on top of the core application facade (independent of the 
 
 ```bash
 # Search
-researchlib search "protein language model" --sources openalex,arxiv --sort recent --from-year 2025 -n 15
-researchlib search "microprotein ribosome profiling" --abstract
-researchlib search "small ORF" --venue bioinformatics,nature-methods --format bibtex > refs.bib
+rlib search "protein language model" --sources openalex,arxiv --sort recent --from-year 2025 -n 15
+rlib search "microprotein ribosome profiling" --abstract
+rlib search "small ORF" --venue bioinformatics,nature-methods --format bibtex > refs.bib
 
 # Fetch metadata & abstracts (1-15 IDs)
-researchlib get 10.1038/s41586-024-01234-5 arxiv:2401.12345 pmid:12345678
+rlib get 10.1038/s41586-024-01234-5 arxiv:2401.12345 pmid:12345678
 
 # Citation graph (references / citing works, sorted by citations or recent)
-researchlib related 10.1038/s41586-021-03819-2 --direction citations --sort recent --from-year 2025 -n 20
-researchlib related arxiv:2401.12345 --direction references --format markdown
+rlib related 10.1038/s41586-021-03819-2 --direction citations --sort recent --from-year 2025 -n 20
+rlib related arxiv:2401.12345 --direction references --format markdown
 
 # Track journals, preprints, or one-click watchlists
-researchlib track venues --tag bioinformatics --days 7
-researchlib track venues --venue nature,science --query "protein design" --from-date 2026-12-01
-researchlib track preprints --query "small ORF" --sources arxiv,biorxiv --days 7
-researchlib track preprints --category cs.LG --sources arxiv --days 3
-researchlib track watchlist small-orfs --days 14
-researchlib watch bioinfo-journals --format markdown
+rlib track venues --tag bioinformatics --days 7
+rlib track venues --venue nature,science --query "protein design" --from-date 2026-12-01
+rlib track preprints --query "small ORF" --sources arxiv,biorxiv --days 7
+rlib track preprints --category cs.LG --sources arxiv --days 3
+rlib track watchlist small-orfs --days 14
+rlib watch bioinfo-journals --format markdown
 
 # Inspect configuration & diagnostics
-researchlib venues --tag bioinformatics
-researchlib watchlists
-researchlib doctor
+rlib venues --tag bioinformatics
+rlib watchlists
+rlib doctor
 ```
 
 ### CLI command & option reference
 
-Run `researchlib --help` or `researchlib <command> --help` at any time for inline help.
+Run `rlib --help` or `rlib <command> --help` at any time for inline help.
 
 #### Common options (shared across search / related / track / watch)
 
@@ -156,15 +156,15 @@ Run `researchlib --help` or `researchlib <command> --help` at any time for inlin
 
 | Command | Positional args | Specific options |
 |---|---|---|
-| `researchlib search <query>` | `query` (Boolean `AND`/`OR`/`NOT` and quoted phrases) | `-s, --sources` (comma-separated or repeatable: `openalex`, `europe_pmc`, `pubmed`, `crossref`, `arxiv`); `--mode quick\|deep` (default `quick`); `--sort relevance\|recent\|citations` (default `relevance`); `--from-year`, `--to-year`; `--from-date`, `--to-date` (`YYYY-MM-DD`); `--author`; `-v, --venue` (slug, name, or ISSN; repeatable or comma-separated); `--no-preprints` |
-| `researchlib get <id>...` | 1–15 IDs (DOI, PMID, OpenAlex `W...`, arXiv) | `--output full\|compact` (default `full`); `-f, --format text\|markdown\|bibtex\|json` |
-| `researchlib related <id>` | `identifier` (DOI, OpenAlex `W...`, PMID, or arXiv) | `-d, --direction both\|references\|citations` (default `both`); `--sort citations\|recent` (default `citations`); `--from-year`; `-n, --limit` (per list, default `10`) |
-| `researchlib track venues` | — | `-v, --venue` (slug, alias, or raw ISSN; comma-separated or repeatable); `-t, --tag` (tag from `venues.yml`); `-q, --query` (keyword filter); `--days` (default `7`); `--from-date`, `--to-date`; `--all-types` (include editorials/corrections instead of research articles only); `-n, --limit` (default `20`) |
-| `researchlib track preprints` | — | `-q, --query` (keyword filter); `-s, --sources` (`arxiv`, `biorxiv`, `medrxiv`; default all three); `-c, --category` (arXiv/bioRxiv category; repeatable/CSV); `--days` (default `7`); `--from-date`, `--to-date`; `-n, --limit` (default `20`) |
-| `researchlib track watchlist <name>` / `researchlib watch <name>` | `name` (watchlist slug from `watchlists.yml`) | `--days` (override preset window); `--from-date`, `--to-date`; `-n, --limit` (override preset limit) |
-| `researchlib venues` | — | `-t, --tag` (filter displayed journals by tag); `-f, --format text\|json` |
-| `researchlib watchlists` | — | `-f, --format text\|json` |
-| `researchlib doctor` | — | `-f, --format text\|json` (shows resolved config paths, enabled providers, env key presence) |
+| `rlib search <query>` | `query` (Boolean `AND`/`OR`/`NOT` and quoted phrases) | `-s, --sources` (comma-separated or repeatable: `openalex`, `europe_pmc`, `pubmed`, `crossref`, `arxiv`); `--mode quick\|deep` (default `quick`); `--sort relevance\|recent\|citations` (default `relevance`); `--from-year`, `--to-year`; `--from-date`, `--to-date` (`YYYY-MM-DD`); `--author`; `-v, --venue` (slug, name, or ISSN; repeatable or comma-separated); `--no-preprints` |
+| `rlib get <id>...` | 1–15 IDs (DOI, PMID, OpenAlex `W...`, arXiv) | `--output full\|compact` (default `full`); `-f, --format text\|markdown\|bibtex\|json` |
+| `rlib related <id>` | `identifier` (DOI, OpenAlex `W...`, PMID, or arXiv) | `-d, --direction both\|references\|citations` (default `both`); `--sort citations\|recent` (default `citations`); `--from-year`; `-n, --limit` (per list, default `10`) |
+| `rlib track venues` | — | `-v, --venue` (slug, alias, or raw ISSN; comma-separated or repeatable); `-t, --tag` (tag from `venues.yml`); `-q, --query` (keyword filter); `--days` (default `7`); `--from-date`, `--to-date`; `--all-types` (include editorials/corrections instead of research articles only); `-n, --limit` (default `20`) |
+| `rlib track preprints` | — | `-q, --query` (keyword filter); `-s, --sources` (`arxiv`, `biorxiv`, `medrxiv`; default all three); `-c, --category` (arXiv/bioRxiv category; repeatable/CSV); `--days` (default `7`); `--from-date`, `--to-date`; `-n, --limit` (default `20`) |
+| `rlib track watchlist <name>` / `rlib watch <name>` | `name` (watchlist slug from `watchlists.yml`) | `--days` (override preset window); `--from-date`, `--to-date`; `-n, --limit` (override preset limit) |
+| `rlib venues` | — | `-t, --tag` (filter displayed journals by tag); `-f, --format text\|json` |
+| `rlib watchlists` | — | `-f, --format text\|json` |
+| `rlib doctor` | — | `-f, --format text\|json` (shows resolved config paths, enabled providers, env key presence) |
 
 ## Testing
 

@@ -19,8 +19,8 @@ dependencies = [
 test = ["pytest>=8,<10"]
 
 [project.scripts]
-researchlib = "researchlib.cli:app"
-researchlib-mcp = "researchlib.mcp_server:main"
+rlib = "researchlib.cli:app"
+rlib-mcp = "researchlib.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/researchlib"]

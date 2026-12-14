@@ -52,7 +52,7 @@ Preserve these 7 orthogonal tools and argument behaviors unless an explicit requ
 1. Inspect the relevant modules and tests before changing public behavior. Keep changes targeted and dependencies minimal; maintain Python >=3.11 support.
 2. Add regression tests for every bug, especially mixed identifiers, source-specific filters, partial failures, deduplication, compact-output token savings, and config discovery.
 3. Run `python -m pytest -q`. If the MCP SDK is missing, the real SDK test may **skip**; report it as unverified, not as passed. Offline contract tests must still pass.
-4. When possible, separately verify `researchlib-mcp` launches and all 7 tools can be called with the official MCP SDK; do not claim a fake registry is a full client integration test.
+4. When possible, separately verify `rlib-mcp` launches and all 7 tools can be called with the official MCP SDK; do not claim a fake registry is a full client integration test.
 5. Never run broad paid/live API sweeps without explicit direction; do not overwrite secrets while debugging.
 6. Keep `README.md`, `AGENTS.md`, and tool tests synchronized with API changes.
 
