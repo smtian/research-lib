@@ -101,7 +101,6 @@ def get_related_papers(
 def track_venues(
     days: int = 7,
     venues: list[str] | None = None,
-    tag: str | None = None,
     query: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
@@ -109,14 +108,14 @@ def track_venues(
     limit: int = 20,
     output: Literal["compact", "full"] = "compact",
 ) -> dict[str, Any]:
-    """Track recent publications across configured journals, tags, or raw ISSNs.
+    """Track recent publications across any journal names, aliases, slugs, or ISSNs.
 
+    Journal names not in venues.yml are resolved dynamically via OpenAlex sources.
     Supports optional keyword filtering (query) and explicit YYYY-MM-DD date windows.
     """
     return facade.track_venues(
         days=days,
         venues=venues,
-        tag=tag,
         query=query,
         from_date=from_date,
         to_date=to_date,
@@ -156,15 +155,17 @@ def track_preprints(
 @mcp.tool()
 def track_watchlist(
     name: str,
+    venues: list[str] | None = None,
     days: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
     limit: int | None = None,
     output: Literal["compact", "full"] = "compact",
 ) -> dict[str, Any]:
-    """Run a configured watchlist preset from watchlists.yml (venues and/or preprints)."""
+    """Run a configured watchlist preset from watchlists.yml (optionally overriding venues)."""
     return facade.track_watchlist(
         name,
+        venues=venues,
         days=days,
         from_date=from_date,
         to_date=to_date,
@@ -177,7 +178,7 @@ def track_watchlist(
 def list_config(
     section: Literal["all", "venues", "watchlists", "providers"] = "all",
 ) -> dict[str, Any]:
-    """Inspect configured venues (with ISSNs and tags), watchlists, and enabled providers."""
+    """Inspect configured venue shortcuts (ISSNs), watchlists, and enabled providers."""
     return facade.list_config(section=section)
 
 

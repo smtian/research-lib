@@ -82,11 +82,10 @@ CASES = [
     ),
     (
         "track_venues",
-        ["track", "venues", "--tag", "bioinformatics", "-q", "protein", "--days", "14", "-n", "15"],
+        ["track", "venues", "-v", "Nature,Bioinformatics", "-q", "protein", "--days", "14", "-n", "15"],
         dict(
             days=14,
-            venues=None,
-            tag="bioinformatics",
+            venues=["Nature", "Bioinformatics"],
             query="protein",
             from_date=None,
             to_date=None,
@@ -111,13 +110,27 @@ CASES = [
     ),
     (
         "track_watchlist",
-        ["track", "watchlist", "small-orfs", "--days", "14", "-n", "15"],
-        dict(name="small-orfs", days=14, from_date=None, to_date=None, limit=15, output="compact"),
+        ["track", "watchlist", "small-orfs", "-v", "Nature,Science", "--days", "14", "-n", "15"],
+        dict(name="small-orfs", venues=["Nature", "Science"], days=14, from_date=None, to_date=None, limit=15, output="compact"),
     ),
     (
         "track_watchlist",
         ["watch", "small-orfs"],
-        dict(name="small-orfs", days=None, from_date=None, to_date=None, limit=None, output="compact"),
+        dict(name="small-orfs", venues=None, days=None, from_date=None, to_date=None, limit=None, output="compact"),
+    ),
+    (
+        "track_venues",
+        ["watch", "-v", "Nature,Bioinformatics,Cell Genomics", "-q", "microprotein", "--days", "10", "-n", "12"],
+        dict(
+            days=10,
+            venues=["Nature", "Bioinformatics", "Cell Genomics"],
+            query="microprotein",
+            from_date=None,
+            to_date=None,
+            article_types="articles",
+            limit=12,
+            output="compact",
+        ),
     ),
 ]
 
@@ -243,10 +256,13 @@ def test_text_output_displays_author_journal_date_url_and_abstract(mock_services
 
 
 def test_venues_watchlists_and_doctor_commands():
-    venues = runner.invoke(cli.app, ["venues", "--tag", "bioinformatics"])
+    venues = runner.invoke(cli.app, ["venues"])
     assert venues.exit_code == 0 and "bioinformatics" in venues.stdout
     watchlists = runner.invoke(cli.app, ["watchlists"])
     assert watchlists.exit_code == 0 and "small-orfs" in watchlists.stdout
+    assert "Bioinformatics" in watchlists.stdout
+    watch_no_args = runner.invoke(cli.app, ["watch"])
+    assert watch_no_args.exit_code != 0
     doctor = runner.invoke(cli.app, ["doctor", "--format", "json"])
     assert doctor.exit_code == 0
     data = json.loads(doctor.stdout)

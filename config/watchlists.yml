@@ -1,48 +1,395 @@
 watchlists:
-  protein-language-models:
-    name: Protein Language Models
-    description: Protein foundation models and sequence representation learning.
-    query: '("protein language model" OR "protein language models" OR "protein foundation model") AND ("protein sequence" OR "protein representation" OR ESM)'
-    venue_tags: [bioinformatics, protein-science, methods]
+
+  # ==================================================
+  # PROJECT 1: GMGCv2
+  # ==================================================
+
+  gmgc-resources:
+    name: Microbial Gene Catalogues & Resources
+    description: >
+      Large-scale microbial gene and protein catalogues,
+      metagenomic databases, reference resources,
+      and microbial data integration.
+    query: >-
+      ("gene catalog" OR "gene catalogue"
+      OR "protein catalog" OR "protein catalogue"
+      OR "gene database" OR "protein sequence database"
+      OR "genome catalog" OR "genome catalogue"
+      OR "metagenomic resource" OR "microbiome resource"
+      OR "non-redundant gene catalog"
+      OR "metagenomic protein database")
+      AND
+      (microbial OR microbiome OR metagenomics
+      OR metagenome OR prokaryotic)
+      OR
+      ("Global Microbial Gene Catalog"
+      OR "Global Microbial Gene Catalogue"
+      OR GMGC OR GMGCv2 OR MGnify
+      OR proGenomes OR UHGG
+      OR "planetary-scale microbiome"
+      OR "metagenomic dark matter")
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Biotechnology
+      - Nature Methods
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Nature Genetics
+      - Genome Biology
+      - Genome Research
+      - Nucleic Acids Research
+      - NAR Genomics and Bioinformatics
+      - Bioinformatics
+    preprint_sources: [biorxiv, arxiv]
+    days: 30
+
+  gmgc-gene-families:
+    name: Gene Families, Sequence Clustering & Annotation
+    description: >
+      Scalable sequence clustering, homology detection,
+      gene family construction, protein annotation,
+      and large-scale biological sequence search.
+    query: >-
+      (("sequence clustering" OR "protein clustering"
+      OR "gene clustering" OR "homology clustering"
+      OR "gene family" OR "gene families"
+      OR "protein family" OR "protein families"
+      OR orthology OR "orthologous groups"
+      OR "sequence similarity search"
+      OR "protein similarity search"
+      OR "homology detection"
+      OR "functional annotation"
+      OR "profile HMM" OR "profile hidden Markov model"
+      OR "protein domain annotation")
+      AND
+      (algorithm OR method OR benchmark
+      OR scalability OR "large-scale"
+      OR metagenomics OR "sequence identity"
+      OR "clustering threshold"
+      OR "remote homology"))
+      OR
+      ((MMseqs2 OR DIAMOND OR HMMER OR Linclust
+      OR Foldseek OR "CD-HIT" OR eggNOG
+      OR UniRef OR "Clustered NR")
+      AND
+      (benchmark OR algorithm OR scalability
+      OR database OR clustering OR annotation))
+    venues:
+      - Nature Methods
+      - Nature Biotechnology
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Genome Biology
+      - Genome Research
+      - Nucleic Acids Research
+      - NAR Genomics and Bioinformatics
+      - Bioinformatics
+      - PLOS Computational Biology
+      - Briefings in Bioinformatics
+      - Protein Science
+      - Cell Systems
+    preprint_sources: [biorxiv, arxiv]
+    days: 30
+
+  gmgc-functional-ecology:
+    name: Global Microbial Gene Family Ecology
+    description: >
+      Ecological and geographical distribution of microbial
+      gene families, habitat specificity, functional diversity,
+      gene sharing, environmental adaptation, and sampling bias.
+    query: >-
+      (("gene family" OR "gene families"
+      OR "protein family" OR "protein families"
+      OR "functional gene" OR "functional genes"
+      OR "gene repertoire" OR "gene content"
+      OR "gene richness" OR "gene diversity"
+      OR "functional diversity"
+      OR "functional potential"
+      OR "functional redundancy")
+      AND
+      ("habitat specificity" OR "environmental specificity"
+      OR "habitat association" OR "ecological niche"
+      OR "niche breadth" OR "niche differentiation"
+      OR biogeography OR "geographic distribution"
+      OR "global distribution" OR prevalence
+      OR ubiquity OR endemism
+      OR "environmental adaptation"
+      OR "gene sharing" OR "beta diversity"
+      OR "sampling bias" OR "phylogenetic signal")
+      AND
+      (microbial OR microbiome OR metagenome
+      OR metagenomics OR bacterial OR prokaryotic))
+      OR
+      ("microbial functional biogeography"
+      OR "functional biogeography"
+      OR "microbial gene biogeography"
+      OR "global microbiome diversity"
+      OR "microbial gene flow")
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Ecology & Evolution
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Nature Biotechnology
+      - Nature Genetics
+      - Genome Biology
+      - Genome Research
+      - PLOS Computational Biology
+      - Gut
+    preprint_sources: [biorxiv]
+    days: 30
+
+  # ==================================================
+  # PROJECT 2: ANTIMICROBIAL PEPTIDES
+  # ==================================================
+
+  amp-discovery:
+    name: Antimicrobial Peptide Discovery & Resources
+    description: >
+      Discovery of naturally occurring antimicrobial peptides,
+      microbial peptide resources, metagenomic peptide mining,
+      and experimental characterization.
+    query: >-
+      ("antimicrobial peptide" OR "antimicrobial peptides"
+      OR "antibacterial peptide" OR "antibacterial peptides"
+      OR bacteriocin OR bacteriocins
+      OR "host defense peptide" OR "host defence peptide")
+      AND
+      (discovery OR identification OR screening
+      OR "genome mining" OR "metagenome mining"
+      OR metagenomics OR metagenome OR microbiome
+      OR "peptide database" OR "peptide catalog"
+      OR "peptide catalogue"
+      OR characterization OR "experimental validation")
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Biotechnology
+      - Nature Medicine
+      - Nature Biomedical Engineering
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Genome Biology
+      - Nucleic Acids Research
+      - Bioinformatics
+      - Protein Science
+    preprint_sources: [biorxiv, arxiv]
+    days: 30
+
+  amp-prediction:
+    name: Antimicrobial Peptide Prediction & Evaluation
+    description: >
+      Computational classification of antimicrobial peptides,
+      predictive models, training datasets, independent
+      evaluation, and model generalization.
+    query: >-
+      ("antimicrobial peptide" OR "antimicrobial peptides"
+      OR "antibacterial peptide" OR "antibacterial peptides"
+      OR bacteriocin OR bacteriocins)
+      AND
+      (prediction OR classification OR predictor
+      OR "computational screening"
+      OR "machine learning" OR "deep learning"
+      OR "protein language model"
+      OR "protein foundation model"
+      OR transformer OR benchmark
+      OR "training dataset" OR "negative dataset"
+      OR "data leakage" OR "independent test set"
+      OR generalization OR "sequence similarity"
+      OR "external validation")
+    venues:
+      - Nature Methods
+      - Nature Biotechnology
+      - Nature Medicine
+      - Nature Biomedical Engineering
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Bioinformatics
+      - Briefings in Bioinformatics
+      - PLOS Computational Biology
+      - Nucleic Acids Research
+      - NAR Genomics and Bioinformatics
+      - Protein Science
+      - Cell Systems
+    preprint_sources: [biorxiv, arxiv]
+    days: 30
+
+  # ==================================================
+  # PROJECT 3: SMALL ORF PREDICTION
+  # ==================================================
+
+  smorf-prediction:
+    name: Small ORF Prediction & Gene Finding
+    description: >
+      Computational identification of small coding sequences,
+      microbial gene prediction, coding potential estimation,
+      and translation initiation site prediction.
+    query: >-
+      (("small ORF" OR "small ORFs"
+      OR "short ORF" OR "short ORFs"
+      OR "small open reading frame"
+      OR "short open reading frame"
+      OR smORF OR smORFs OR sORF OR sORFs
+      OR microprotein OR microproteins
+      OR micropeptide OR micropeptides
+      OR "small protein" OR "small proteins"
+      OR "short protein" OR "short proteins"
+      OR "small coding sequence"
+      OR "small ORF-encoded protein")
+      AND
+      (prediction OR identification OR annotation
+      OR classification OR "gene finding"
+      OR "gene prediction" OR "coding potential"
+      OR "machine learning" OR "deep learning"
+      OR "evolutionary conservation"
+      OR "comparative genomics" OR benchmark))
+      OR
+      (("gene prediction" OR "gene calling"
+      OR "ORF prediction" OR "coding potential"
+      OR "translation initiation site"
+      OR "coding sequence prediction")
+      AND
+      (microbial OR bacterial OR prokaryotic
+      OR metagenomic OR metagenomics)
+      AND
+      (algorithm OR predictor OR benchmark
+      OR "machine learning" OR "deep learning"
+      OR "language model"))
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Methods
+      - Nature Biotechnology
+      - Nature Genetics
+      - Nature Communications
+      - Genome Biology
+      - Genome Research
+      - Nucleic Acids Research
+      - NAR Genomics and Bioinformatics
+      - Bioinformatics
+      - PLOS Computational Biology
+      - Briefings in Bioinformatics
+      - Cell Systems
+    preprint_sources: [biorxiv, arxiv]
+    days: 30
+
+  smorf-evidence:
+    name: Small Protein Discovery & Translation Evidence
+    description: >
+      Microbial small protein catalogues, experimental
+      translation evidence, ribosome profiling,
+      proteogenomics, and reference datasets.
+    query: >-
+      ("small ORF" OR "small ORFs"
+      OR "short ORF" OR "short ORFs"
+      OR "small open reading frame"
+      OR smORF OR smORFs OR sORF
+      OR microprotein OR microproteins
+      OR micropeptide OR micropeptides
+      OR "small protein" OR "small proteins"
+      OR "small ORF-encoded protein")
+      AND
+      ("ribosome profiling" OR "Ribo-seq"
+      OR "translation initiation"
+      OR "translation evidence"
+      OR proteogenomics OR proteomics
+      OR "mass spectrometry"
+      OR "experimental validation"
+      OR "translated ORF"
+      OR "protein catalog" OR "protein catalogue"
+      OR "reference dataset"
+      OR "comparative genomics"
+      OR "evolutionary conservation"
+      OR metagenomics OR microbiome)
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Methods
+      - Nature Biotechnology
+      - Nature Genetics
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Genome Biology
+      - Genome Research
+      - Nucleic Acids Research
+      - Bioinformatics
+      - Protein Science
+      - Cell Systems
+    preprint_sources: [biorxiv]
+    days: 30
+
+  # ==================================================
+  # CROSS-PROJECT: TRANSFERABLE COMPUTATIONAL METHODS
+  # ==================================================
+
+  biological-language-models:
+    name: Biological Language Models & Representation Learning
+    description: >
+      Protein and nucleotide foundation models with relevance
+      to gene prediction, homology detection, functional
+      annotation, biological sequence classification,
+      and model evaluation.
+    query: >-
+      ("protein language model" OR "protein language models"
+      OR "protein foundation model"
+      OR "protein foundation models"
+      OR "DNA language model"
+      OR "DNA foundation model"
+      OR "genomic language model"
+      OR "genomic foundation model"
+      OR "nucleotide language model"
+      OR "biological sequence model"
+      OR "protein representation learning"
+      OR "protein embeddings")
+      AND
+      ("gene prediction" OR "coding potential"
+      OR "ORF prediction"
+      OR "sequence classification"
+      OR "protein function prediction"
+      OR "functional annotation"
+      OR "homology detection"
+      OR "remote homology"
+      OR "sequence clustering"
+      OR "protein family"
+      OR "antimicrobial peptide"
+      OR "small protein" OR smORF
+      OR benchmark OR generalization
+      OR "data leakage"
+      OR "out-of-distribution"
+      OR "few-shot learning"
+      OR "zero-shot prediction"
+      OR "sequence length")
+    venues:
+      - Nature
+      - Science
+      - Cell
+      - Nature Methods
+      - Nature Biotechnology
+      - Nature Genetics
+      - Nature Communications
+      - Science Advances
+      - Proceedings of the National Academy of Sciences
+      - Genome Biology
+      - Genome Research
+      - Nucleic Acids Research
+      - NAR Genomics and Bioinformatics
+      - Bioinformatics
+      - PLOS Computational Biology
+      - Briefings in Bioinformatics
+      - Cell Systems
+      - Protein Science
     preprint_sources: [arxiv, biorxiv]
-    days: 7
-  small-orfs:
-    name: Small ORFs / Microproteins
-    description: Small open reading frames, microproteins, and ribosome profiling.
-    query: '("small ORF" OR sORF OR smORF OR microprotein OR micropeptide OR "small open reading frame") NOT "small cell lung cancer"'
-    venue_tags: [genomics, bioinformatics]
-    preprint_sources: [biorxiv, arxiv]
-    days: 7
-  coding-potential:
-    name: Coding Potential Prediction
-    description: Protein-coding potential prediction and noncoding RNA ORF annotation.
-    query: '("coding potential" OR "protein-coding potential") AND ("noncoding RNA" OR lncRNA OR "ORF prediction" OR "ribosome profiling") NOT "medical coding"'
-    venue_tags: [genomics, bioinformatics]
-    preprint_sources: [biorxiv, arxiv]
-    days: 7
-  microbiome-metagenomics:
-    name: Microbiome & Metagenomics
-    description: Microbiome, shotgun metagenomics, and microbial ecology.
-    query: 'microbiome OR metagenomics OR metagenome OR "microbial community" OR microbiota'
-    venue_tags: [microbiome, genomics]
-    preprint_sources: [biorxiv, medrxiv]
-    days: 7
-  antimicrobial-peptides:
-    name: Antimicrobial Peptides
-    description: Antimicrobial and host defense peptide discovery.
-    query: '("antimicrobial peptide" OR "antimicrobial peptides" OR "host defense peptide" OR bacteriocin) NOT "adenosine monophosphate"'
-    venue_tags: [bioinformatics, medicine]
-    preprint_sources: [biorxiv, medrxiv]
-    days: 7
-  bioinfo-journals:
-    name: Bioinformatics & Methods Journals
-    description: Recent research articles across configured bioinformatics and methods journals.
-    venue_tags: [bioinformatics, methods]
-    days: 7
-  ai-ml-preprints:
-    name: AI/ML Preprints
-    description: Recent foundation model and representation learning preprints on arXiv.
-    query: '"foundation model" OR "representation learning" OR "self-supervised learning"'
-    preprint_sources: [arxiv]
-    categories: [cs.LG, cs.AI, cs.CL]
-    days: 7
+    days: 30

@@ -17,7 +17,7 @@ from .providers.europe_pmc import EuropePMCProvider
 from .providers.openalex import OpenAlexProvider
 from .providers.utils import parse_iso_date
 from .query import plain_query
-from .venues import Venue, load_venues, resolve_venues
+from .venues import Venue, find_venue, load_venues
 from .watchlists import load_watchlists
 
 SUPPORTED_PREPRINT_SOURCES = set(DEFAULT_PREPRINT_SOURCES)
@@ -64,12 +64,45 @@ class RealtimeTracker:
         self.venues = load_venues(settings.tracking.venues_file)
         self.watchlists = load_watchlists(settings.tracking.watchlists_file)
 
+    def _resolve_requested_venues(
+        self,
+        venues: list[str] | None,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> list[Venue]:
+        if not venues:
+            return [item for item in self.venues.values() if item.enabled]
+        selected: dict[str, Venue] = {}
+        openalex: OpenAlexProvider | None = None
+        for raw in venues:
+            name = raw.strip()
+            if not name:
+                continue
+            try:
+                resolved = find_venue(self.venues, name)
+            except ValueError:
+                emit_progress(on_progress, f"Resolving journal '{name}' via OpenAlex...")
+                if openalex is None:
+                    openalex = OpenAlexProvider(self.http)
+                try:
+                    resolved = openalex.resolve_venue(name)
+                except Exception as exc:
+                    raise ValueError(
+                        f"could not resolve journal {name!r} via OpenAlex ({type(exc).__name__}); "
+                        "pass a configured venue name or ISSN"
+                    ) from exc
+                if resolved is None:
+                    raise ValueError(
+                        f"unknown journal: {name!r} (not found in venues.yml or OpenAlex sources; you can also pass an ISSN)"
+                    )
+            selected[resolved.slug] = resolved
+        return list(selected.values())
+
     def track_venues(
         self,
         *,
         days: int = 7,
         venues: list[str] | None = None,
-        tags: list[str] | None = None,
         query: str | None = None,
         from_date: str | None = None,
         to_date: str | None = None,
@@ -81,7 +114,7 @@ class RealtimeTracker:
         if article_types not in {"articles", "all"}:
             raise ValueError("article_types must be articles or all")
         start, end = resolve_date_window(days=days, from_date=from_date, to_date=to_date, today=today)
-        selected = resolve_venues(self.venues, venues=venues, tags=tags)
+        selected = self._resolve_requested_venues(venues, on_progress=on_progress)
         if not selected:
             raise ValueError("no enabled venues matched the requested filters")
 
@@ -353,6 +386,7 @@ class RealtimeTracker:
         self,
         name: str,
         *,
+        venues: list[str] | None = None,
         days: int | None = None,
         from_date: str | None = None,
         to_date: str | None = None,
@@ -367,18 +401,18 @@ class RealtimeTracker:
         wl = self.watchlists[slug]
         effective_days = days if days is not None else wl.days
         effective_limit = min(max(limit if limit is not None else (wl.limit or 20), 1), 100)
+        effective_venues = venues if venues is not None else (wl.venues or None)
         start, end = resolve_date_window(
             days=effective_days, from_date=from_date, to_date=to_date, today=today
         )
 
         jobs = []
-        if wl.tracks_venues:
+        if effective_venues:
             jobs.append((
                 "venues",
                 lambda: self.track_venues(
                     days=effective_days,
-                    venues=wl.venues or None,
-                    tags=wl.venue_tags or None,
+                    venues=effective_venues,
                     query=wl.query,
                     from_date=start,
                     to_date=end,

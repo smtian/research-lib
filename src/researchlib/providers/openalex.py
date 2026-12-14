@@ -9,6 +9,7 @@ import httpx
 from ..http import HTTPClient
 from ..models import DiscoveryPage, PaperRecord, SearchFilters
 from ..query import plain_query
+from ..venues import Venue, normalize_issn, normalize_venue_name
 from .base import Provider
 from .utils import (
     author_names,
@@ -40,6 +41,7 @@ OPENALEX_SELECT = (
 class OpenAlexProvider(Provider):
     name = "openalex"
     url = "https://api.openalex.org/works"
+    sources_url = "https://api.openalex.org/sources"
 
     def __init__(self, http: HTTPClient, per_page: int = 50, semantic_search: bool = False):
         self.http, self.per_page, self.semantic_search = http, min(per_page, 100), semantic_search
@@ -120,6 +122,44 @@ class OpenAlexProvider(Provider):
             done=not next_cursor,
             actual_query=params.get("search.semantic") or params.get("search", query),
         )
+
+    def resolve_venue(self, name: str) -> Venue | None:
+        """Resolve an arbitrary journal name via OpenAlex /sources to its verified ISSNs."""
+        target = normalize_venue_name(name)
+        if not target:
+            return None
+        params: dict[str, Any] = {
+            **self._request_params(),
+            "search": name.strip(),
+            "per-page": 10,
+            "select": "id,display_name,abbreviated_title,alternate_titles,issn,issn_l,type",
+        }
+        data = self.http.get(self.name, self.sources_url, params=params, min_interval=0.1).json()
+        for item in data.get("results") or []:
+            candidates = [
+                item.get("display_name") or "",
+                item.get("abbreviated_title") or "",
+                *(item.get("alternate_titles") or []),
+            ]
+            if not any(normalize_venue_name(c) == target for c in candidates if c):
+                continue
+            raw_issns = [*(item.get("issn") or []), *([item["issn_l"]] if item.get("issn_l") else [])]
+            valid_issns = list(dict.fromkeys(
+                norm for raw in raw_issns if (norm := normalize_issn(str(raw))) is not None
+            ))
+            if not valid_issns:
+                continue
+            display = item.get("display_name") or name.strip()
+            slug = normalize_venue_name(display).replace(" ", "-")
+            return Venue(
+                slug=slug,
+                name=display,
+                issn_online=valid_issns[0],
+                issn_print=valid_issns[1] if len(valid_issns) > 1 else None,
+                extra_issns=valid_issns[2:],
+                verified_by="OpenAlex sources API",
+            )
+        return None
 
     def track_venues(
         self,

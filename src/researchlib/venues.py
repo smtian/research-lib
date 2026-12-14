@@ -20,6 +20,12 @@ def normalize_issn(value: str | None) -> str | None:
     return normalized if compact[-1] == expected else None
 
 
+def normalize_venue_name(value: str) -> str:
+    """Normalize a journal name for case/punctuation-insensitive matching."""
+    text = value.replace("&", " and ").casefold()
+    return " ".join(re.findall(r"[a-z0-9]+", text))
+
+
 class VenueFetch(BaseModel):
     rows: int = 50
     max_pages: int = 2
@@ -31,7 +37,7 @@ class Venue(BaseModel):
     aliases: list[str] = Field(default_factory=list)
     issn_print: str | None = None
     issn_online: str | None = None
-    tags: list[str] = Field(default_factory=list)
+    extra_issns: list[str] = Field(default_factory=list)
     enabled: bool = True
     fetch: VenueFetch = Field(default_factory=VenueFetch)
     verified_by: str | None = None
@@ -48,11 +54,13 @@ class Venue(BaseModel):
 
     @property
     def issns(self) -> list[str]:
-        return list(dict.fromkeys(value for value in (self.issn_print, self.issn_online) if value))
+        return list(dict.fromkeys(
+            value for value in (self.issn_print, self.issn_online, *self.extra_issns) if value
+        ))
 
     @property
     def accepted_names(self) -> set[str]:
-        return {self.name.casefold(), *(alias.casefold() for alias in self.aliases)}
+        return {normalize_venue_name(self.name), *(normalize_venue_name(alias) for alias in self.aliases)}
 
 
 def load_venues(path: str | Path) -> dict[str, Venue]:
@@ -71,7 +79,8 @@ def find_venue(venues: dict[str, Venue], value: str) -> Venue:
     key = raw.casefold()
     if key in venues:
         return venues[key]
-    matches = [venue for venue in venues.values() if key in venue.accepted_names]
+    norm = normalize_venue_name(raw)
+    matches = [venue for venue in venues.values() if norm and norm in venue.accepted_names]
     if len(matches) == 1:
         return matches[0]
     issn = normalize_issn(raw)
@@ -87,26 +96,11 @@ def resolve_venues(
     catalog: dict[str, Venue],
     *,
     venues: list[str] | None = None,
-    tags: list[str] | None = None,
 ) -> list[Venue]:
-    selected: dict[str, Venue] = {}
-    if venues:
-        for item in venues:
-            resolved = find_venue(catalog, item)
-            selected[resolved.slug] = resolved
-    if tags:
-        wanted = {tag.strip().casefold() for tag in tags if tag.strip()}
-        available_tags = sorted({t.casefold() for v in catalog.values() if v.enabled for t in v.tags})
-        matched_any = False
-        for venue in catalog.values():
-            if not venue.enabled:
-                continue
-            venue_tags = {t.casefold() for t in venue.tags}
-            if venue_tags & wanted:
-                selected[venue.slug] = venue
-                matched_any = True
-        if not matched_any:
-            raise ValueError(f"unknown venue tag(s): {', '.join(sorted(wanted))}; available: {', '.join(available_tags)}")
-    if not venues and not tags:
+    if not venues:
         return [venue for venue in catalog.values() if venue.enabled]
+    selected: dict[str, Venue] = {}
+    for item in venues:
+        resolved = find_venue(catalog, item)
+        selected[resolved.slug] = resolved
     return list(selected.values())

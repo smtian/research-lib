@@ -255,7 +255,8 @@ def test_related_papers_compact_full_and_direction_routing(server_module, monkey
 
 def test_list_config_and_watchlist_validation(server_module):
     cfg = server_module.list_config()
-    assert "venues" in cfg and "venue_tags" in cfg and "watchlists" in cfg and "search_providers" in cfg
+    assert "venues" in cfg and "watchlists" in cfg and "search_providers" in cfg
+    assert "venue_tags" not in cfg
     assert "arxiv" in cfg["search_providers"]
     assert "biorxiv" in cfg["preprint_sources"]
     err = server_module.track_watchlist("nonexistent-watchlist")

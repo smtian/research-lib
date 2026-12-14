@@ -55,23 +55,38 @@ def test_venue_tracking_batches_openalex_and_supplements_crossref(monkeypatch, h
         http.close()
 
 
-def test_venue_tracking_by_tag_and_exact_dates(monkeypatch, http_settings):
+def test_venue_tracking_resolves_custom_journal_via_openalex_sources(monkeypatch, http_settings):
+    """Any journal name not in venues.yml is resolved via OpenAlex /sources to its ISSNs."""
     seen_issns = []
+
+    def handler(req):
+        if req.url.path == "/sources":
+            assert req.url.params["search"] == "Cell Genomics"
+            return httpx.Response(200, json={
+                "results": [{
+                    "id": "https://openalex.org/S4210172589",
+                    "display_name": "Cell Genomics",
+                    "issn_l": "2666-979X",
+                    "issn": ["2666-979X"],
+                }]
+            }, request=req)
+        raise AssertionError(f"unexpected {req.url}")
 
     def oa_track(self, issns, start_date, end_date, **kwargs):
         seen_issns.extend(issns)
-        return [PaperRecord(title="Tag hit", doi="10.1/tag", published_date="2026-11-05", source="openalex")], 1
+        return [PaperRecord(title="Custom journal hit", doi="10.1/cg", journal="Cell Genomics", published_date="2026-11-05", source="openalex")], 1
 
     monkeypatch.setattr(OpenAlexProvider, "track_venues", oa_track)
-    http = _offline_http(http_settings)
+    monkeypatch.setattr(CrossrefProvider, "track_venue", lambda *a, **kw: DiscoveryPage(records=[], done=True, actual_query=""))
+    http = HTTPClient(http_settings, transport=httpx.MockTransport(handler), sleep=lambda _: None)
     try:
         tracker = RealtimeTracker(http, load_settings())
         result = tracker.track_venues(
-            tags=["bioinformatics"], from_date="2026-11-01", to_date="2026-11-10", limit=10
+            venues=["Bioinformatics", "Cell Genomics"], from_date="2026-11-01", to_date="2026-11-10", limit=10
         )
         assert result.window_start == "2026-11-01" and result.window_end == "2026-11-10"
-        assert len(seen_issns) > 5  # batched all bioinformatics journals in one OpenAlex request
-        assert result.results[0].title == "Tag hit"
+        assert "1367-4811" in seen_issns and "2666-979X" in seen_issns
+        assert result.results[0].title == "Custom journal hit"
     finally:
         http.close()
 

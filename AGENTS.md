@@ -35,10 +35,10 @@ Preserve these 7 orthogonal tools and argument behaviors unless an explicit requ
 1. `search_papers(query, sources=None, mode="quick", sort="relevance", limit=10, from_year=None, to_year=None, from_date=None, to_date=None, author=None, venue=None, include_preprints=True, output="compact")`
 2. `get_papers(identifiers, output="full")` — 1–15 DOI/PMID/OpenAlex/arXiv identifiers; returns verified metadata, available abstracts, and per-ID `invalid`/`not_found`/`unresolved`/`failures`.
 3. `get_related_papers(identifier, direction="both", sort="citations", limit=10, from_year=None, output="compact")` — outgoing references and/or incoming citations via OpenAlex for any supported identifier, ordered by `citations` or `recent`, preserving independent branch failures and `total`/`has_more`/`complete`.
-4. `track_venues(days=7, venues=None, tag=None, query=None, from_date=None, to_date=None, article_types="articles", limit=20, output="compact")`
+4. `track_venues(days=7, venues=None, query=None, from_date=None, to_date=None, article_types="articles", limit=20, output="compact")` — resolves journal names via `venues.yml`, raw ISSNs, or OpenAlex `/sources`.
 5. `track_preprints(days=7, query=None, sources=None, categories=None, from_date=None, to_date=None, limit=20, output="compact")`
-6. `track_watchlist(name, days=None, from_date=None, to_date=None, limit=None, output="compact")`
-7. `list_config(section="all")` — configured `venues` (with ISSNs and tags), `watchlists`, and enabled `providers`.
+6. `track_watchlist(name, venues=None, days=None, from_date=None, to_date=None, limit=None, output="compact")`
+7. `list_config(section="all")` — configured `venues` (shortcuts & ISSNs), `watchlists` (with explicit `venues` lists), and enabled `providers`.
 
 - `compact` **must not** include abstracts, raw provider payloads, or complete author lists, and omits `None` fields to conserve tokens. It preserves identifiable metadata (`id`, `title`, `first_author`, `journal`, `year`, `published_date`, `citation_count`, DOI/PMID/arXiv/OpenAlex IDs, URLs, `sources`, `score` where applicable, and `abstract_available`).
 - `full` retains detailed nested records and available abstracts.

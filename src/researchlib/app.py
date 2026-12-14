@@ -197,7 +197,6 @@ def track_venues(
     *,
     days: int = 7,
     venues: list[str] | None = None,
-    tag: str | None = None,
     query: str | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
@@ -214,7 +213,6 @@ def track_venues(
         result = RealtimeTracker(_shared_http(), settings).track_venues(
             days=max(days, 1),
             venues=venues,
-            tags=[tag] if tag else None,
             query=query,
             from_date=from_date,
             to_date=to_date,
@@ -262,6 +260,7 @@ def track_preprints(
 def track_watchlist(
     name: str,
     *,
+    venues: list[str] | None = None,
     days: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
@@ -276,6 +275,7 @@ def track_watchlist(
     try:
         result = RealtimeTracker(_shared_http(), settings).track_watchlist(
             name,
+            venues=venues,
             days=max(days, 1) if days is not None else None,
             from_date=from_date,
             to_date=to_date,
@@ -304,12 +304,10 @@ def list_config(
             slug: {
                 "name": v.name,
                 "issns": v.issns,
-                "tags": v.tags,
                 **({"aliases": v.aliases} if v.aliases else {}),
             }
             for slug, v in venues.items()
         }
-        payload["venue_tags"] = sorted({tag for v in venues.values() for tag in v.tags})
     if section in {"all", "watchlists"}:
         watchlists = load_watchlists(settings.tracking.watchlists_file)
         payload["watchlists"] = {

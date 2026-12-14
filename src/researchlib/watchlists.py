@@ -12,7 +12,6 @@ class Watchlist(BaseModel):
     description: str | None = None
     query: str | None = None
     venues: list[str] = Field(default_factory=list)
-    venue_tags: list[str] = Field(default_factory=list)
     preprint_sources: list[str] = Field(default_factory=list)
     categories: list[str] = Field(default_factory=list)
     days: int = 7
@@ -20,7 +19,7 @@ class Watchlist(BaseModel):
 
     @property
     def tracks_venues(self) -> bool:
-        return bool(self.venues or self.venue_tags)
+        return bool(self.venues)
 
     @property
     def tracks_preprints(self) -> bool:

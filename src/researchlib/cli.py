@@ -47,13 +47,13 @@ MAIN_EPILOG = """\
     rlib related 10.1038/s41586-021-03819-2 -d citations --sort recent -n 20
     rlib related arxiv:2401.12345 -d references --from-year 2022 -f markdown
 
-[bold]4. track venues[/bold] — Recent journal articles by venue, tag, or raw ISSN
-  Usage:   rlib track venues [-v SLUG|NAME|ISSN] [-t/--tag TAG] [-q QUERY]
+[bold]4. track venues[/bold] — Recent journal articles by journal name, slug, or ISSN
+  Usage:   rlib track venues [-v NAME|SLUG|ISSN] [-q QUERY]
                              [--days N | --from-date/--to-date YYYY-MM-DD]
                              [--all-types] [-n 1..100 (default 20)] [-f FORMAT]
   Examples:
-    rlib track venues --tag bioinformatics --days 7
-    rlib track venues -v nature,science -q "protein design" --days 14
+    rlib track venues -v "Nature,Science,Bioinformatics" --days 7
+    rlib track venues -v "Nature Methods" -v "Cell Genomics" -q "protein"
 
 [bold]5. track preprints[/bold] — Recent arXiv, bioRxiv, and medRxiv preprints
   Usage:   rlib track preprints [-q QUERY] [-s arxiv,biorxiv,medrxiv]
@@ -63,16 +63,16 @@ MAIN_EPILOG = """\
     rlib track preprints -q "small ORF" -s arxiv,biorxiv --days 7
     rlib track preprints -c cs.LG,cs.AI -s arxiv --days 3
 
-[bold]6. track watchlist / watch[/bold] — One-click preset from watchlists.yml
-  Usage:   rlib watch <NAME> [--days N] [--from-date/--to-date]
-                             [-n LIMIT] [--abstract] [-f FORMAT]
-           (shortcut for: rlib track watchlist <NAME> ...)
+[bold]6. watch / track watchlist[/bold] — Watch custom journals or a watchlists.yml preset
+  Usage:   rlib watch -v "Nature,Bioinformatics,Cell Genomics" [-q QUERY] [--days N]
+           rlib watch <NAME> [-v OVERRIDE_VENUES] [--days N] [-n LIMIT] [-f FORMAT]
   Examples:
+    rlib watch -v "Nature,Bioinformatics,Cell Genomics" --days 7
     rlib watch small-orfs --days 14
-    rlib watch bioinfo-journals -f markdown
+    rlib watch small-orfs -v "Nature,Science" -f markdown
 
 [bold]7. venues / watchlists / doctor[/bold] — Inspect config & environment
-  Usage:   rlib venues [-t/--tag TAG] [-f text|json]
+  Usage:   rlib venues [-f text|json]
            rlib watchlists [-f text|json]
            rlib doctor [-f text|json]
 
@@ -85,8 +85,8 @@ MAIN_EPILOG = """\
 
 TRACK_EPILOG = """\
 [bold cyan]Examples[/bold cyan]
-  rlib track venues --tag bioinformatics --days 7
-  rlib track venues -v nature,science -q "protein design" --from-date 2026-12-01
+  rlib track venues -v "Nature,Science,Bioinformatics" --days 7
+  rlib track venues -v "Nature Methods" -v "Cell Genomics" -q "protein design" --from-date 2026-12-01
   rlib track preprints -q "small ORF" -s arxiv,biorxiv --days 7
   rlib track preprints -c cs.LG -s arxiv --days 3
   rlib track watchlist small-orfs --days 14
@@ -473,17 +473,16 @@ def related_papers(
     "venues",
     epilog=(
         "[bold cyan]Examples[/bold cyan]\n"
-        "  rlib track venues --tag bioinformatics --days 7\n"
-        '  rlib track venues -v nature,science -q "protein design" --from-date 2026-12-01\n'
+        '  rlib track venues -v "Nature,Science,Bioinformatics" --days 7\n'
+        '  rlib track venues -v "Nature Methods" -v "Cell Genomics" -q "protein design" --from-date 2026-12-01\n'
         "  rlib track venues -v 1367-4811 --days 14 -n 30 -f markdown"
     ),
 )
 def track_venues_cmd(
     venue: list[str] | None = typer.Option(
         None, "--venue", "-v",
-        help="Journal slug (see `rlib venues`), alias, or raw ISSN (repeatable or comma-separated).",
+        help="Journal name(s), slug(s), alias(es), or ISSN(s) (repeatable/CSV; unknown names resolved via OpenAlex).",
     ),
-    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter configured venues by tag (e.g. bioinformatics, genomics, methods)."),
     query: str | None = typer.Option(None, "--query", "-q", help="Optional keyword filter applied to tracked journals."),
     days: int = typer.Option(7, help="Lookback window in days (ignored when both --from-date and --to-date are set)."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
@@ -494,13 +493,12 @@ def track_venues_cmd(
     abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
     format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Track recent papers from configured journals, tags, or raw ISSNs."""
+    """Track recent papers from any journal names, configured shortcuts, or raw ISSNs."""
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
     with TerminalProgress("Tracking journals...") as progress:
         data = api.track_venues(
             days=days,
             venues=_split_csv(venue),
-            tag=tag,
             query=query,
             from_date=from_date,
             to_date=to_date,
@@ -570,6 +568,7 @@ def track_preprints_cmd(
 
 def _run_watchlist(
     name: str,
+    venues: list[str] | None,
     days: int | None,
     from_date: str | None,
     to_date: str | None,
@@ -582,6 +581,7 @@ def _run_watchlist(
     with TerminalProgress(f"Running watchlist '{name}'...") as progress:
         data = api.track_watchlist(
             name,
+            venues=venues,
             days=days,
             from_date=from_date,
             to_date=to_date,
@@ -603,11 +603,16 @@ def _run_watchlist(
     epilog=(
         "[bold cyan]Examples[/bold cyan]\n"
         "  rlib track watchlist small-orfs\n"
+        '  rlib track watchlist small-orfs -v "Nature,Science,Bioinformatics"\n'
         "  rlib track watchlist protein-language-models --days 14 -n 30 -f markdown"
     ),
 )
 def track_watchlist_cmd(
     name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml (run `rlib watchlists` to list)."),
+    venue: list[str] | None = typer.Option(
+        None, "--venue", "-v",
+        help="Override the watchlist's journals with custom journal name(s)/ISSN(s) (repeatable/CSV).",
+    ),
     days: int | None = typer.Option(None, help="Override watchlist lookback window in days."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
     to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
@@ -616,52 +621,84 @@ def track_watchlist_cmd(
     abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
     format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Run a configured watchlist preset (venues and/or preprints)."""
-    _run_watchlist(name, days, from_date, to_date, limit, output, abstract, format)
+    """Run a configured watchlist preset (optionally overriding its journal list)."""
+    _run_watchlist(name, _split_csv(venue), days, from_date, to_date, limit, output, abstract, format)
 
 
 @app.command(
     "watch",
     epilog=(
         "[bold cyan]Examples[/bold cyan]\n"
-        "  rlib watch small-orfs\n"
-        "  rlib watch bioinfo-journals --days 14 -f markdown\n"
-        "  rlib watch ai-ml-preprints --abstract"
+        '  rlib watch -v "Nature,Bioinformatics,Cell Genomics" --days 7\n'
+        '  rlib watch -v "Nature Methods" -v "Genome Biology" -q "protein" --days 14\n'
+        "  rlib watch small-orfs --days 14\n"
+        '  rlib watch small-orfs -v "Nature,Science" -f markdown'
     ),
 )
 def watch_cmd(
-    name: str = typer.Argument(..., help="Watchlist slug from watchlists.yml (run `rlib watchlists` to list)."),
-    days: int | None = typer.Option(None, help="Override watchlist lookback window in days."),
+    name: str | None = typer.Argument(
+        None,
+        help="Optional watchlist slug from watchlists.yml (omit when passing custom journals via -v/--venue).",
+    ),
+    venue: list[str] | None = typer.Option(
+        None, "--venue", "-v",
+        help="Custom journal name(s), slug(s), or ISSN(s) to watch (repeatable/CSV; overrides preset journals if NAME is given).",
+    ),
+    query: str | None = typer.Option(
+        None, "--query", "-q",
+        help="Optional keyword filter when watching custom journals without a watchlist name.",
+    ),
+    days: int | None = typer.Option(None, help="Lookback window in days (default: preset days or 7)."),
     from_date: str | None = typer.Option(None, help="Explicit window start date (YYYY-MM-DD)."),
     to_date: str | None = typer.Option(None, help="Explicit window end date (YYYY-MM-DD)."),
-    limit: int | None = typer.Option(None, "--limit", "-n", help="Override max results (clamped to 1-100)."),
+    all_types: bool = typer.Option(False, "--all-types", help="Include editorials/corrections when watching custom journals."),
+    limit: int | None = typer.Option(None, "--limit", "-n", help="Max results (clamped to 1-100; default: preset limit or 20)."),
     output: Output = typer.Option(Output.compact, help="Payload detail: compact or full."),
     abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
     format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Shortcut for `rlib track watchlist <name>`."""
-    _run_watchlist(name, days, from_date, to_date, limit, output, abstract, format)
+    """Watch custom journal names (-v/--venue) or run a watchlists.yml preset."""
+    venue_list = _split_csv(venue)
+    if name:
+        _run_watchlist(name, venue_list, days, from_date, to_date, limit, output, abstract, format)
+        return
+    if not venue_list:
+        raise typer.BadParameter("provide a watchlist NAME (see `rlib watchlists`) or custom journals via --venue / -v")
+    effective_output = Output.full if (abstract or format == Format.bibtex) else output
+    with TerminalProgress("Tracking journals...") as progress:
+        data = api.track_venues(
+            days=days if days is not None else 7,
+            venues=venue_list,
+            query=query,
+            from_date=from_date,
+            to_date=to_date,
+            article_types="all" if all_types else "articles",
+            limit=limit if limit is not None else 20,
+            output=effective_output.value,
+            on_progress=progress.update if progress.enabled else None,
+        )
+    _emit_list(
+        data,
+        format,
+        heading=f"Watched Journals ({data.get('window_start', '')}..{data.get('window_end', '')})",
+        summary_prefix=f"venues {data.get('window_start', '')}..{data.get('window_end', '')} | ",
+        show_abstract=abstract or output == Output.full,
+    )
 
 
 @app.command("venues")
 def list_venues_cmd(
-    tag: str | None = typer.Option(None, "--tag", "-t", help="Filter displayed journals by tag (e.g. bioinformatics)."),
     format: SimpleFormat = typer.Option(SimpleFormat.text, "--format", "-f", help="Output format: text or json."),
 ) -> None:
-    """List enabled tracked journals, ISSNs, and tags."""
+    """List built-in journal shortcuts and verified ISSNs from venues.yml."""
     data = api.list_config("venues")
-    if tag:
-        needle = tag.strip().casefold()
-        data["venues"] = {
-            slug: v for slug, v in data["venues"].items()
-            if any(t.casefold() == needle for t in v.get("tags", []))
-        }
     if _show_json_or_error(data, format):
         return
     for slug, venue in data["venues"].items():
         _echo(f"{slug} | {venue['name']}", fg=typer.colors.CYAN, bold=True)
-        tags_str = ", ".join(venue.get("tags", []))
-        _echo(f"ISSN: {', '.join(venue['issns'])}" + (f" | tags: {tags_str}" if tags_str else ""), indent="   ")
+        aliases = venue.get("aliases") or []
+        suffix = f" | aliases: {', '.join(aliases)}" if aliases else ""
+        _echo(f"ISSN: {', '.join(venue['issns'])}{suffix}", indent="   ")
 
 
 @app.command("watchlists")
@@ -677,10 +714,8 @@ def list_watchlists_cmd(
         if wl.get("description"):
             _echo(wl["description"], indent="   ")
         parts = [f"days={wl.get('days', 7)}"]
-        if wl.get("venue_tags"):
-            parts.append(f"venue_tags={','.join(wl['venue_tags'])}")
         if wl.get("venues"):
-            parts.append(f"venues={','.join(wl['venues'])}")
+            parts.append(f"venues={', '.join(wl['venues'])}")
         if wl.get("preprint_sources"):
             parts.append(f"preprints={','.join(wl['preprint_sources'])}")
         if wl.get("categories"):
