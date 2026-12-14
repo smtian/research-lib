@@ -39,15 +39,31 @@ def test_openalex_abstract_and_cursor(http_settings):
 
 
 def test_pubmed_multisection_xml(http_settings):
-    xml = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>42</PMID><Article>
-    <ArticleTitle>Study</ArticleTitle><Abstract><AbstractText Label="A">One</AbstractText><AbstractText Label="B">Two</AbstractText></Abstract>
-    </Article></MedlineCitation><PubmedData><ArticleIdList><ArticleId IdType="doi">10.1/X</ArticleId></ArticleIdList></PubmedData></PubmedArticle></PubmedArticleSet>'''
+    xml = b'''<PubmedArticleSet><PubmedArticle><MedlineCitation><PMID>31696235</PMID><Article>
+    <Journal><JournalIssue><PubDate><Year>2020</Year><Month>Jan</Month><Day>08</Day></PubDate></JournalIssue>
+    <Title>Nucleic acids research</Title></Journal>
+    <ArticleTitle>MGnify: the microbiome analysis resource in 2020.</ArticleTitle>
+    <Abstract><AbstractText Label="A">One</AbstractText><AbstractText Label="B">Two</AbstractText></Abstract>
+    </Article></MedlineCitation><PubmedData>
+    <ArticleIdList>
+      <ArticleId IdType="pubmed">31696235</ArticleId>
+      <ArticleId IdType="doi">10.1093/nar/gkz1035</ArticleId>
+      <ArticleId IdType="pmc">PMC6943065</ArticleId>
+    </ArticleIdList>
+    <ReferenceList><Reference><ArticleIdList>
+      <ArticleId IdType="doi">10.1101/602110</ArticleId>
+      <ArticleId IdType="pmc">PMC9999999</ArticleId>
+    </ArticleIdList></Reference></ReferenceList>
+    </PubmedData></PubmedArticle></PubmedArticleSet>'''
     def handler(request):
         if request.url.path.endswith("esearch.fcgi"):
-            return httpx.Response(200, json={"esearchresult": {"idlist": ["42"], "count": "1"}}, request=request)
+            return httpx.Response(200, json={"esearchresult": {"idlist": ["31696235"], "count": "1"}}, request=request)
         return httpx.Response(200, content=xml, request=request)
-    record = PubMedProvider(client(http_settings, handler)).discover("x", SearchFilters()).records[0]
-    assert record.doi == "10.1/x" and record.abstract == "A: One\nB: Two"
+    record = PubMedProvider(client(http_settings, handler)).discover("MGnify", SearchFilters()).records[0]
+    assert record.doi == "10.1093/nar/gkz1035"
+    assert record.pmcid == "PMC6943065"
+    assert record.published_date == "2020-01-08"
+    assert record.abstract == "A: One\nB: Two"
 
 
 def test_crossref_venue_incremental_filter(http_settings):

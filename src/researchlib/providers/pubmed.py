@@ -10,6 +10,22 @@ from .base import Provider
 from .utils import normalize_doi, normalize_pmcid, normalize_pmid, provenance, year_from
 
 
+_MONTHS = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _parse_month(value: str | None) -> int | None:
+    if not value:
+        return None
+    cleaned = value.strip()
+    if cleaned.isdigit():
+        num = int(cleaned)
+        return num if 1 <= num <= 12 else None
+    return _MONTHS.get(cleaned[:3].lower())
+
+
 class PubMedProvider(Provider):
     name = "pubmed"
     base = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -101,23 +117,31 @@ class PubMedProvider(Provider):
     def _parse_xml(self, content: bytes, offset: int) -> list[PaperRecord]:
         root = ET.fromstring(content)
         records = []
-        for index, article in enumerate(root.findall(".//PubmedArticle"), start=1):
+        for index, article in enumerate(root.findall("PubmedArticle"), start=1):
             citation = article.find("MedlineCitation")
             node = citation.find("Article") if citation is not None else None
             if node is None:
                 continue
             pmid = normalize_pmid(self._text(citation.find("PMID")))
-            identifiers = {}
-            for aid in article.findall(".//ArticleIdList/ArticleId"):
-                identifiers[aid.attrib.get("IdType", "").lower()] = self._text(aid)
+            identifiers: dict[str, str | None] = {}
+            # Only read the article's own PubmedData/ArticleIdList; never descend into
+            # PubmedData/ReferenceList where cited papers have their own ArticleIdList.
+            for aid in article.findall("PubmedData/ArticleIdList/ArticleId"):
+                id_type = aid.attrib.get("IdType", "").lower()
+                if id_type and id_type not in identifiers:
+                    identifiers[id_type] = self._text(aid)
+            if not identifiers.get("doi"):
+                eloc = node.find("ELocationID[@EIdType='doi']")
+                if eloc is not None:
+                    identifiers["doi"] = self._text(eloc)
             abstract_parts = []
-            for part in node.findall(".//Abstract/AbstractText"):
+            for part in node.findall("Abstract/AbstractText"):
                 text = self._text(part)
                 if text:
                     label = part.attrib.get("Label")
                     abstract_parts.append(f"{label}: {text}" if label else text)
             author_values = []
-            for author in node.findall(".//AuthorList/Author"):
+            for author in node.findall("AuthorList/Author"):
                 collective = self._text(author.find("CollectiveName"))
                 name = collective or " ".join(
                     filter(None, [self._text(author.find("ForeName")), self._text(author.find("LastName"))])
@@ -125,20 +149,20 @@ class PubMedProvider(Provider):
                 orcid_node = author.find("Identifier[@Source='ORCID']")
                 if name:
                     author_values.append(Author(name=name, orcid=self._text(orcid_node)))
-            journal = self._text(node.find(".//Journal/Title"))
+            journal = self._text(node.find("Journal/Title"))
+            date_node = node.find("Journal/JournalIssue/PubDate")
             year = year_from(
-                self._text(node.find(".//JournalIssue/PubDate/Year"))
-                or self._text(node.find(".//JournalIssue/PubDate/MedlineDate"))
+                (self._text(date_node.find("Year")) if date_node is not None else None)
+                or (self._text(date_node.find("MedlineDate")) if date_node is not None else None)
             )
-            date_node = node.find(".//JournalIssue/PubDate")
-            month = self._text(date_node.find("Month")) if date_node is not None else None
+            month_num = _parse_month(self._text(date_node.find("Month")) if date_node is not None else None)
             day = self._text(date_node.find("Day")) if date_node is not None else None
             published_date = f"{year:04d}" if year else None
-            if published_date and month and month.isdigit():
-                published_date += f"-{int(month):02d}"
+            if published_date and month_num is not None:
+                published_date += f"-{month_num:02d}"
                 if day and day.isdigit():
                     published_date += f"-{int(day):02d}"
-            pub_types = [self._text(p) for p in node.findall(".//PublicationTypeList/PublicationType")]
+            pub_types = [self._text(p) for p in node.findall("PublicationTypeList/PublicationType")]
             abstract = "\n".join(abstract_parts) or None
             records.append(PaperRecord(
                 title=self._text(node.find("ArticleTitle")) or "[untitled]",
