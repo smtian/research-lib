@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 import threading
 import time
+import unicodedata
 from typing import Callable, TextIO
 
 ProgressCallback = Callable[[str], None]
@@ -17,6 +17,63 @@ _ASCII_FRAMES = ("|", "/", "-", "\\")
 def emit_progress(callback: ProgressCallback | None, message: str) -> None:
     if callback is not None:
         callback(message)
+
+
+def _char_width(ch: str) -> int:
+    if unicodedata.combining(ch):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in {"W", "F"} else 1
+
+
+def _display_width(text: str) -> int:
+    return sum(_char_width(ch) for ch in text)
+
+
+def _truncate_display(text: str, max_cols: int) -> str:
+    if max_cols <= 0:
+        return ""
+    if _display_width(text) <= max_cols:
+        return text
+    if max_cols == 1:
+        return "…"
+    out: list[str] = []
+    used = 0
+    limit = max_cols - 1  # reserve 1 column for "…"
+    for ch in text:
+        w = _char_width(ch)
+        if used + w > limit:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out) + "…"
+
+
+def _terminal_columns(stream: TextIO) -> int:
+    """Query the terminal width of the actual progress stream (e.g. stderr).
+
+    Unlike shutil.get_terminal_size(), which only inspects stdout and falls back
+    whenever stdout is redirected (e.g. `> refs.bib`), this inspects `stream`
+    first so stderr progress never wraps on narrower terminals.
+    """
+    fds: list[int] = []
+    for candidate in (stream, sys.stderr, sys.stdout, sys.stdin):
+        try:
+            fd = candidate.fileno()
+        except (AttributeError, OSError, ValueError):
+            continue
+        if isinstance(fd, int) and fd >= 0 and fd not in fds:
+            fds.append(fd)
+    for fd in fds:
+        try:
+            cols = os.get_terminal_size(fd).columns
+            if cols > 0:
+                return cols
+        except OSError:
+            continue
+    env_cols = os.getenv("COLUMNS", "").strip()
+    if env_cols.isdigit() and int(env_cols) > 0:
+        return int(env_cols)
+    return 80
 
 
 class TerminalProgress:
@@ -49,7 +106,7 @@ class TerminalProgress:
         self._thread: threading.Thread | None = None
         self._start = 0.0
         self._frame_idx = 0
-        self._last_len = 0
+        self._last_cols = 0
         self._use_color = "NO_COLOR" not in os.environ
         encoding = (getattr(self._stream, "encoding", None) or "").lower()
         self._frames = _UNICODE_FRAMES if "utf" in encoding else _ASCII_FRAMES
@@ -61,35 +118,46 @@ class TerminalProgress:
             self._message = message
             self._render_locked()
 
+    def _format_line(self, frame: str, message: str, elapsed: float, max_cols: int) -> str:
+        timer = f" ({elapsed:.1f}s)"
+        prefix = f"{frame} "
+        full = f"{prefix}{message}{timer}"
+        if _display_width(full) <= max_cols:
+            return full
+        budget = max_cols - _display_width(prefix) - _display_width(timer)
+        if budget >= 4:
+            return f"{prefix}{_truncate_display(message, budget)}{timer}"
+        return _truncate_display(full, max_cols)
+
     def _render_locked(self) -> None:
         elapsed = max(0.0, self._monotonic() - self._start)
         frame = self._frames[self._frame_idx % len(self._frames)]
-        width = max(20, shutil.get_terminal_size(fallback=(100, 24)).columns)
-        text = f"{frame} {self._message} ({elapsed:.1f}s)"
-        if len(text) > width - 1:
-            text = text[: max(1, width - 2)] + "…"
-        pad = " " * max(0, self._last_len - len(text))
-        self._last_len = len(text)
-        prefix = "\x1b[36m" if self._use_color else ""
-        suffix = "\x1b[0m" if self._use_color else ""
+        width = max(20, _terminal_columns(self._stream))
+        text = self._format_line(frame, self._message, elapsed, width - 1)
+        cols = _display_width(text)
         try:
-            self._stream.write(f"\r{prefix}{text}{suffix}{pad}")
+            if self._use_color:
+                self._stream.write(f"\r\x1b[2K\x1b[36m{text}\x1b[0m")
+            else:
+                pad = " " * max(0, self._last_cols - cols)
+                self._stream.write(f"\r{text}{pad}")
             self._stream.flush()
         except OSError:
             pass
+        self._last_cols = cols
 
     def _clear_locked(self) -> None:
-        if self._last_len <= 0:
+        if self._last_cols <= 0:
             return
         try:
             if self._use_color:
                 self._stream.write("\r\x1b[2K")
             else:
-                self._stream.write("\r" + " " * self._last_len + "\r")
+                self._stream.write("\r" + " " * self._last_cols + "\r")
             self._stream.flush()
         except OSError:
             pass
-        self._last_len = 0
+        self._last_cols = 0
 
     def _run(self) -> None:
         while not self._stop.wait(self._interval):

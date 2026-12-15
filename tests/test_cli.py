@@ -322,6 +322,41 @@ def test_terminal_progress_renders_to_tty_stderr_and_clears(monkeypatch):
     assert rendered.endswith("\r")
 
 
+def test_terminal_progress_reads_stderr_width_when_stdout_redirected(monkeypatch):
+    import io
+    import os
+
+    from researchlib.progress import TerminalProgress, _display_width
+
+    class FakeStderrTTY(io.StringIO):
+        encoding = "utf-8"
+
+        def isatty(self):
+            return True
+
+        def fileno(self):
+            return 2
+
+    def fake_get_terminal_size(fd=1):
+        if fd == 2:
+            return os.terminal_size((74, 24))
+        raise OSError("stdout is redirected to a file")
+
+    monkeypatch.delenv("RESEARCHLIB_NO_PROGRESS", raising=False)
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setattr(os, "get_terminal_size", fake_get_terminal_size)
+
+    buf = FakeStderrTTY()
+    long_msg = "Running watchlist 'amp-training-bias' (venues, 2021-06-25..2026-12-15)..."
+    with TerminalProgress(long_msg, stream=buf, interval=0.5, monotonic=lambda: 0.0) as prog:
+        prog.update("搜索中文微蛋白文献 " * 10)
+    frames = [seg.rstrip() for seg in buf.getvalue().split("\r") if seg.strip()]
+    assert frames
+    # Every rendered frame must fit strictly within stderr width - 1 (73 cols) to prevent line wrap!
+    assert all(_display_width(frame) <= 73 for frame in frames)
+    assert "(0.0s)" in frames[0]
+
+
 def test_terminal_progress_disabled_for_non_tty_and_env_override(monkeypatch):
     import io
 

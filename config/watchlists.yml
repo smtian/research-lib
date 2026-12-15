@@ -260,46 +260,83 @@ watchlists:
     days: 30
 
   # ==================================================
-  # CROSS-PROJECT: TRANSFERABLE COMPUTATIONAL METHODS
+  # AMP Training Bias
   # ==================================================
 
-  biological-language-models:
-    name: Biological Language Models & Representation Learning
+  amp-training-bias:
+    name: AMP Training Data Bias & Real-world Generalization
     description: >
-      Protein and nucleotide foundation models with relevance
-      to gene prediction, homology detection, functional
-      annotation, biological sequence classification,
-      and model evaluation.
+      Effects of natural versus synthetic antimicrobial
+      peptides on predictive performance, training data
+      composition, sequence distribution, dataset bias,
+      cross-domain generalization, and real-world
+      genome and metagenome mining.
+
     query: >-
-      ("protein language model" OR "protein language models"
-      OR "protein foundation model" OR "protein foundation models"
-      OR "DNA language model" OR "genomic language model"
-      OR "nucleotide language model" OR "genomic foundation model"
-      OR "biological sequence model" OR "protein representation learning")
-      AND ("gene prediction" OR "coding potential" OR "ORF prediction"
-      OR "protein function prediction" OR "functional annotation"
-      OR "homology detection" OR "remote homology" OR "sequence clustering"
-      OR "antimicrobial peptide" OR "small protein" OR smORF
-      OR "protein benchmark" OR "sequence classification" OR "data leakage"
-      OR "out-of-distribution" OR "model generalization")
+      ("antimicrobial peptide" OR "antimicrobial peptides"
+      OR "antibacterial peptide" OR "antibacterial peptides")
+      AND
+      (prediction OR predictor OR predictors
+      OR classification OR classifier
+      OR "machine learning" OR "deep learning"
+      OR "artificial intelligence"
+      OR benchmark OR benchmarking
+      OR dataset OR datasets OR database OR databases
+      OR "genome mining" OR "metagenomic mining")
+      AND
+      (
+        ((natural OR "naturally occurring" OR "natural origin")
+        AND (synthetic OR artificial OR "man-made"
+        OR engineered OR "de novo designed"))
+        OR "amino acid signature"
+        OR "amino acid composition"
+        OR "dataset bias"
+        OR "data set bias"
+        OR "training data bias"
+        OR "training set bias"
+        OR "training data composition"
+        OR "training set composition"
+        OR "selection bias"
+        OR "sampling bias"
+        OR "design bias"
+        OR "distribution shift"
+        OR "domain shift"
+        OR "data leakage"
+        OR "homology leakage"
+        OR "shortcut learning"
+        OR "negative data"
+        OR "negative sampling"
+        OR "out-of-distribution"
+        OR "cross-domain generalization"
+        OR "negative transfer"
+      )
+
     venues:
-      - Nature
-      - Science
-      - Cell
-      - Nature Methods
       - Nature Biotechnology
-      - Nature Genetics
+      - Nature Methods
       - Nature Communications
       - Science Advances
-      - Proceedings of the National Academy of Sciences
+      - Cell Host & Microbe
+      - Cell Systems
       - Genome Biology
-      - Genome Research
       - Nucleic Acids Research
       - NAR Genomics and Bioinformatics
       - Bioinformatics
-      - PLOS Computational Biology
       - Briefings in Bioinformatics
-      - Cell Systems
+      - PLOS Computational Biology
       - Protein Science
-    preprint_sources: []
-    days: 30
+      - Journal of Chemical Information and Modeling
+      - Computational and Structural Biotechnology Journal
+      - PeerJ
+      - Scientific Reports
+      - Antibiotics
+      - Microbiome
+      - mSystems
+      - Bioinformatics Advances
+      - BMC Bioinformatics
+
+    # preprint_sources:
+    #   - biorxiv
+    #   - arxiv
+
+    days: 2000
