@@ -59,6 +59,21 @@ ResearchLib resolves config files in this order so the CLI works from **any work
 
 To opt into OpenAlex semantic search in `mode="deep"`, set `semantic_search: true` under `providers.openalex` in `config/default.yaml`.
 
+### Configured watchlists (`config/watchlists.yml`)
+
+Run `rlib watchlists` (CLI) or `list_config("watchlists")` (MCP) to inspect the active presets and their journal lists:
+
+| Slug | Name | Default `days` | Venues |
+|---|---|---:|---:|
+| `gmgc-resources` | Microbial Gene Catalogues & Resources | 30 | 14 |
+| `gmgc-gene-families` | Gene Families, Sequence Clustering & Annotation | 30 | 14 |
+| `gmgc-functional-ecology` | Global Microbial Gene Family Ecology | 30 | 13 |
+| `amp-discovery` | Antimicrobial Peptide Discovery & Resources | 30 | 13 |
+| `amp-prediction` | Antimicrobial Peptide Prediction & Evaluation | 30 | 14 |
+| `smorf-prediction` | Small ORF Prediction & Gene Finding | 30 | 15 |
+| `smorf-evidence` | Small Protein Discovery & Translation Evidence | 30 | 15 |
+| `amp-training-bias` | AMP Training Data Bias & Real-world Generalization | 2000 | 22 |
+
 ## MCP server setup
 
 Launch via stdio from an MCP client:
@@ -106,7 +121,7 @@ Accepted identifier formats for `get_papers` and `get_related_papers`:
 2. Inspect `status`, `failures`, `has_more`, and compact cards (which include `id`, `title`, `first_author`, `journal`, `published_date`, `citation_count`, `url`, `abstract_available`, `sources`, and omit null fields).
 3. Call `get_papers(identifiers=[...])` on 5–15 selected IDs to fetch full abstracts and verify DOIs across OpenAlex, Europe PMC, and Crossref.
 4. Use `get_related_papers(identifier, direction="citations", sort="recent", from_year=2025)` to follow recent papers citing a foundational work, or `direction="references", sort="citations"` to find key prior works.
-5. For routine monitoring, call `list_config("watchlists")` and `track_watchlist("small-orfs")` (or `track_venues` / `track_preprints`).
+5. For routine monitoring, call `list_config("watchlists")` and `track_watchlist("smorf-prediction")` (or another slug from `config/watchlists.yml`, e.g. `gmgc-resources`, `amp-discovery`, `amp-training-bias`, or `track_venues` / `track_preprints`).
 
 ## CLI
 
@@ -128,8 +143,10 @@ rlib related arxiv:2401.12345 --direction references --format markdown
 # Track custom journals, preprints, or watchlists
 rlib watch -v "Nature,Bioinformatics,Cell Genomics" --days 7
 rlib watch -v "Nature Methods" -v "Genome Biology" -q "protein design" --days 14
-rlib watch small-orfs --days 14
-rlib watch small-orfs -v "Nature,Science" --format markdown
+rlib watch gmgc-resources --days 30
+rlib watch smorf-prediction --scope title_abstract_keywords --days 14
+rlib watch amp-discovery -v "Nature,Science" --format markdown
+rlib watch amp-training-bias -n 50 --format bibtex > amp-training-bias.bib
 rlib track venues -v "Nature,Science" -q "protein design" --from-date 2026-12-01
 rlib track preprints --query "small ORF" --sources arxiv,biorxiv --days 7
 rlib track preprints --category cs.LG --sources arxiv --days 3
