@@ -20,9 +20,11 @@ MAIN_EPILOG = """\
 [bold cyan]Detailed Command Usage & Examples[/bold cyan]
 
 [bold]1. search[/bold] — Multi-source search (OpenAlex, Europe PMC, PubMed, Crossref, arXiv)
-  Usage:   rlib search <QUERY> [OPTIONS]
+  Usage:   rlib search [QUERY] [OPTIONS]   (QUERY optional if -a/--author is set)
   Filters: -s/--sources LIST   --scope SCOPE   --from-year/--to-year
-           --from-date/--to-date   --author NAME   -v/--venue LIST   --no-preprints
+           --from-date/--to-date   -v/--venue LIST   --no-preprints
+           -a/--author NAME|ORCID|A... (repeatable)
+           --author-role any|first|last|corresponding   --author-match any|all
   Scope:   title_abstract (default) | title_abstract_keywords | title | all | semantic
   Ranking: --mode quick|deep   --sort relevance|recent|citations
   Output:  -n/--limit 1..100 (default 10)   --output compact|full
@@ -30,7 +32,8 @@ MAIN_EPILOG = """\
   Examples:
     rlib search "protein language model" -s openalex,arxiv --sort recent -n 15
     rlib search "small ORF" -v bioinformatics,nature-methods -f bibtex > refs.bib
-    rlib search "microprotein" --from-year 2024 --no-preprints --abstract
+    rlib search "microprotein" -a "Luis Pedro Coelho" --author-role last
+    rlib search -a 0000-0002-9280-7885 --sort recent -n 10
 
 [bold]2. get[/bold] — Fetch verified metadata & abstracts for 1-15 identifiers
   Usage:   rlib get <ID> [ID ...] [--output full|compact] [-f FORMAT]
@@ -127,6 +130,18 @@ class SortOrder(str, Enum):
     citations = "citations"
 
 
+class AuthorRole(str, Enum):
+    any = "any"
+    first = "first"
+    last = "last"
+    corresponding = "corresponding"
+
+
+class AuthorMatch(str, Enum):
+    any = "any"
+    all = "all"
+
+
 class RelatedDirection(str, Enum):
     both = "both"
     references = "references"
@@ -159,6 +174,14 @@ def _split_csv(values: list[str] | None) -> list[str] | None:
     if not values:
         return None
     items = [part.strip() for raw in values for part in re.split(r",(?![^(]*\))", raw) if part.strip()]
+    return items or None
+
+
+def _split_authors(values: list[str] | None) -> list[str] | None:
+    """Split repeatable --author options on ';' only (preserving commas in 'Last, First')."""
+    if not values:
+        return None
+    items = [part.strip() for raw in values for part in raw.split(";") if part.strip()]
     return items or None
 
 
@@ -304,11 +327,15 @@ def _emit_list(
         "[bold cyan]Examples[/bold cyan]\n"
         '  rlib search "protein language model" -s openalex,arxiv --sort recent --from-year 2025 -n 15\n'
         '  rlib search "small ORF" -v bioinformatics,nature-methods -f bibtex > refs.bib\n'
-        '  rlib search "microprotein" --author "Smith" --no-preprints --abstract'
+        '  rlib search "microprotein" -a "Luis Pedro Coelho" --author-role last\n'
+        '  rlib search -a "Peer Bork" -a "Luis Pedro Coelho" --author-match all --sort recent\n'
+        "  rlib search -a 0000-0002-9280-7885 --sort recent -n 10"
     )
 )
 def search(
-    query: str = typer.Argument(..., help="Search query (supports Boolean AND/OR/NOT and quoted phrases)."),
+    query: str | None = typer.Argument(
+        None, help="Search query (Boolean AND/OR/NOT and quoted phrases; optional if -a/--author is set)."
+    ),
     sources: list[str] | None = typer.Option(
         None, "--sources", "-s",
         help="Providers to query: openalex, europe_pmc, pubmed, crossref, arxiv (repeatable or comma-separated; default: all enabled).",
@@ -318,13 +345,27 @@ def search(
         help="Search field scope: title_abstract (default), title_abstract_keywords, title, all, or semantic.",
     ),
     mode: Mode = typer.Option(Mode.quick, help="Candidate budget mode: quick (fast) or deep (broader recall)."),
-    sort: SortOrder = typer.Option(SortOrder.relevance, help="Result ordering: relevance, recent, or citations."),
+    sort: SortOrder | None = typer.Option(
+        None, "--sort",
+        help="Result ordering: relevance (default with query), recent (default for author-only), or citations.",
+    ),
     limit: int = typer.Option(10, "--limit", "-n", help="Max results to display (clamped to 1-100)."),
     from_year: int | None = typer.Option(None, help="Start publication year (inclusive)."),
     to_year: int | None = typer.Option(None, help="End publication year (inclusive)."),
     from_date: str | None = typer.Option(None, help="Start publication date (YYYY-MM-DD, inclusive)."),
     to_date: str | None = typer.Option(None, help="End publication date (YYYY-MM-DD, inclusive)."),
-    author: str | None = typer.Option(None, help="Filter by author name."),
+    author: list[str] | None = typer.Option(
+        None, "--author", "-a",
+        help="Filter by author name, ORCID (0000-...), or OpenAlex ID (A...); repeatable or ';'-separated.",
+    ),
+    author_role: AuthorRole = typer.Option(
+        AuthorRole.any, "--author-role",
+        help="Author position filter: any (default), first, last, or corresponding.",
+    ),
+    author_match: AuthorMatch = typer.Option(
+        AuthorMatch.any, "--author-match",
+        help="Multi-author logic: any (OR, default) or all (AND, co-authored papers).",
+    ),
     venue: list[str] | None = typer.Option(
         None, "--venue", "-v",
         help="Filter by journal slug (see `rlib venues`), name, or ISSN (repeatable or comma-separated).",
@@ -334,30 +375,37 @@ def search(
     abstract: bool = typer.Option(False, "--abstract", help="Print abstracts in text/markdown output (implies --output full)."),
     format: Format = typer.Option(Format.text, "--format", "-f", help="Output format: text, markdown, bibtex, or json."),
 ) -> None:
-    """Search scholarly APIs and return ranked, deduplicated papers."""
+    """Search scholarly APIs by query, author (name/ORCID/OpenAlex ID), or both."""
+    authors = _split_authors(author)
+    if not (query and query.strip()) and not authors:
+        raise typer.BadParameter("provide a search QUERY or at least one --author / -a filter")
     effective_output = Output.full if (abstract or format == Format.bibtex) else output
-    with TerminalProgress(f"Searching for '{query}'...") as progress:
+    label = f"Searching for '{query}'..." if query else f"Searching papers by {', '.join(authors or [])}..."
+    with TerminalProgress(label) as progress:
         data = api.search_papers(
             query,
             sources=_split_csv(sources),
             scope=scope.value,
             mode=mode.value,
-            sort=sort.value,
+            sort=sort.value if sort is not None else None,
             limit=limit,
             from_year=from_year,
             to_year=to_year,
             from_date=from_date,
             to_date=to_date,
-            author=author,
+            author=authors,
+            author_role=author_role.value,
+            author_match=author_match.value,
             venue=_split_csv(venue),
             include_preprints=not no_preprints,
             output=effective_output.value,
             on_progress=progress.update if progress.enabled else None,
         )
+    heading = f"Search: {query}" if query else f"Author: {', '.join(authors or [])}"
     _emit_list(
         data,
         format,
-        heading=f"Search: {query}",
+        heading=heading,
         show_abstract=abstract or output == Output.full,
     )
 

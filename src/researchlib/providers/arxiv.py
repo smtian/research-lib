@@ -7,7 +7,7 @@ from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
 from ..query import arxiv_query
 from .base import Provider
-from .utils import clean_text, normalize_doi, provenance, year_from
+from .utils import clean_text, normalize_doi, parse_author_spec, provenance, year_from
 
 ATOM = {"atom": "http://www.w3.org/2005/Atom", "arxiv": "http://arxiv.org/schemas/atom"}
 
@@ -40,8 +40,16 @@ class ArxivProvider(Provider):
                 clauses.append(f"cat:{cats[0]}")
             elif cats:
                 clauses.append("(" + " OR ".join(f"cat:{c}" for c in cats) + ")")
-        if filters.author:
-            clauses.append(f'au:"{filters.author.strip()}"')
+        author_clauses = [
+            f'au:"{spec.value}"'
+            for raw_author in filters.effective_authors
+            if (spec := parse_author_spec(raw_author)).kind == "name"
+        ]
+        if len(author_clauses) == 1:
+            clauses.append(author_clauses[0])
+        elif len(author_clauses) > 1:
+            joiner = " AND " if filters.author_match == "all" else " OR "
+            clauses.append("(" + joiner.join(author_clauses) + ")")
         start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
         end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
         if start_date or end_date:

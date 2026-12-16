@@ -184,3 +184,111 @@ def test_search_scope_default_and_switching(monkeypatch, http_settings):
         assert next(p for u, p in seen if "openalex.org" in u)["search.semantic"] == "microprotein"
     finally:
         http.close()
+
+
+def test_author_name_matching_tolerates_initials_accents_and_order():
+    from researchlib.providers.utils import author_name_matches, parse_author_spec
+
+    spec = parse_author_spec("Luis Pedro Coelho")
+    assert spec.kind == "name" and spec.surname == "coelho" and spec.initials == "lp"
+    assert author_name_matches("Luis Pedro Coelho", spec)
+    assert author_name_matches("Luis P Coelho", spec)
+    assert author_name_matches("Coelho LP", spec)
+    assert author_name_matches("Coelho, Luis Pedro", spec)
+    assert author_name_matches("L. Coelho", spec)
+    assert not author_name_matches("Maria Coelho", spec)
+    assert not author_name_matches("Luis M Coelho", spec)
+
+    accented = parse_author_spec("César de la Fuente-Núñez")
+    assert author_name_matches("Cesar de la Fuente-Nunez", accented)
+
+    assert parse_author_spec("https://orcid.org/0000-0002-9280-7885").kind == "orcid"
+    assert parse_author_spec("0000-0002-9280-7885").value == "0000-0002-9280-7885"
+    assert parse_author_spec("openalex:A5023888391").kind == "openalex"
+    assert parse_author_spec("A5023888391").value == "A5023888391"
+
+
+def test_author_only_orcid_openalex_id_and_role_filtering(monkeypatch, http_settings):
+    import httpx
+    from researchlib import app as facade
+    from researchlib.http import HTTPClient
+    from researchlib.models import Author
+
+    seen = []
+
+    def handler(req):
+        url = str(req.url)
+        seen.append((url, dict(req.url.params)))
+        if "openalex.org" in url:
+            return httpx.Response(200, json={
+                "results": [
+                    {
+                        "id": "https://openalex.org/W1",
+                        "title": "Microprotein atlas",
+                        "publication_year": 2025,
+                        "publication_date": "2025-10-01",
+                        "authorships": [
+                            {"author": {"display_name": "Alice Smith"}, "is_corresponding": False},
+                            {"author": {"display_name": "Luis P Coelho", "orcid": "https://orcid.org/0000-0002-9280-7885"}, "is_corresponding": True},
+                        ],
+                    },
+                    {
+                        "id": "https://openalex.org/W2",
+                        "title": "Middle author consortium paper",
+                        "publication_year": 2025,
+                        "publication_date": "2025-11-01",
+                        "authorships": [
+                            {"author": {"display_name": "First Person"}, "is_corresponding": False},
+                            {"author": {"display_name": "Luis P Coelho", "orcid": "https://orcid.org/0000-0002-9280-7885"}, "is_corresponding": False},
+                            {"author": {"display_name": "Last Person"}, "is_corresponding": True},
+                        ],
+                    },
+                ],
+                "meta": {"count": 2},
+            }, request=req)
+        if "crossref.org" in url:
+            return httpx.Response(200, json={"message": {"items": [], "next-cursor": None}}, request=req)
+        if "ebi.ac.uk" in url:
+            return httpx.Response(200, json={"resultList": {"result": []}}, request=req)
+        if "esearch.fcgi" in url:
+            return httpx.Response(200, json={"esearchresult": {"idlist": [], "count": "0"}}, request=req)
+        if "arxiv.org" in url:
+            return httpx.Response(200, content=b'<feed xmlns="http://www.w3.org/2005/Atom"/>', request=req)
+        raise AssertionError(f"unexpected: {url}")
+
+    http = HTTPClient(http_settings, transport=httpx.MockTransport(handler), sleep=lambda _: None)
+    monkeypatch.setattr(facade, "_shared_http", lambda: http)
+    try:
+        # 1. Author-only search defaults to sort="recent" and filters by last/corresponding author role
+        res = facade.search_papers(author="Luis Pedro Coelho", author_role="last", sources=["openalex", "pubmed", "europe_pmc"])
+        assert res["status"] == "ok" and res["sort"] == "recent"
+        assert [r["title"] for r in res["results"]] == ["Microprotein atlas"]
+        oa_params = next(p for u, p in seen if "openalex.org" in u)
+        assert "search.title_and_abstract" not in oa_params
+        assert "raw_author_name.search:Luis Pedro Coelho" in oa_params["filter"]
+        pm_params = next(p for u, p in seen if "esearch.fcgi" in u)
+        assert '"Luis Pedro Coelho"[LASTAU]' in pm_params["term"]
+
+        # 2. ORCID routes cleanly across providers and skips arXiv
+        seen.clear()
+        res_orcid = facade.search_papers("microprotein", author="0000-0002-9280-7885")
+        assert "arxiv" not in res_orcid["sources"]
+        assert "authorships.author.orcid:0000-0002-9280-7885" in next(p for u, p in seen if "openalex.org" in u)["filter"]
+        assert 'AUTHORID:"0000-0002-9280-7885"' in next(p for u, p in seen if "ebi.ac.uk" in u)["query"]
+        assert "orcid:0000-0002-9280-7885" in next(p for u, p in seen if "crossref.org" in u)["filter"]
+        assert '"0000-0002-9280-7885"[auid]' in next(p for u, p in seen if "esearch.fcgi" in u)["term"]
+
+        # 3. OpenAlex Author ID restricts providers to openalex only
+        seen.clear()
+        res_oa = facade.search_papers(author="A5023888391")
+        assert res_oa["sources"] == ["openalex"]
+        assert "authorships.author.id:A5023888391" in seen[0][1]["filter"]
+
+        # 4. Co-authored (author_match="all") keeps only papers with BOTH authors
+        seen.clear()
+        res_co = facade.search_papers(
+            author=["Alice Smith", "Luis Pedro Coelho"], author_match="all", sources=["openalex"]
+        )
+        assert [r["title"] for r in res_co["results"]] == ["Microprotein atlas"]
+    finally:
+        http.close()

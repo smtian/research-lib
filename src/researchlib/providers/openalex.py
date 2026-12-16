@@ -18,6 +18,7 @@ from .utils import (
     normalize_openalex_id,
     normalize_pmcid,
     normalize_pmid,
+    parse_author_spec,
     provenance,
 )
 
@@ -71,24 +72,26 @@ class OpenAlexProvider(Provider):
         *,
         per_page: int | None = None,
     ) -> DiscoveryPage:
-        semantic = filters.semantic or filters.scope == "semantic"
+        has_query = bool(query and query.strip())
+        semantic = has_query and (filters.semantic or filters.scope == "semantic")
         search_param = "search.semantic" if semantic else OPENALEX_SCOPE_PARAMS.get(filters.scope, "search.title_and_abstract")
         requested_page_size = min(per_page or self.per_page, 100)
         effective_page_size = min(requested_page_size, 50) if semantic else requested_page_size
-        compiled = plain_query(query) if semantic else openalex_query(query)
+        compiled = (plain_query(query) if semantic else openalex_query(query)) if has_query else ""
         params: dict[str, Any] = {
-            search_param: compiled,
             "per-page": effective_page_size,
             "select": OPENALEX_SELECT,
             **self._request_params(),
         }
+        if has_query:
+            params[search_param] = compiled
         key = params.get("api_key")
         if not semantic:
             if key:
                 params["cursor"] = cursor or "*"
             else:
                 params["page"] = int(cursor.removeprefix("p:")) if cursor else 1
-            if filters.sort == "recent":
+            if filters.sort == "recent" or (not has_query and filters.sort == "relevance"):
                 params["sort"] = "publication_date:desc"
             elif filters.sort == "citations":
                 params["sort"] = "cited_by_count:desc"
@@ -111,8 +114,22 @@ class OpenAlexProvider(Provider):
                 clauses.append(f"to_publication_date:{end_date}")
             if filters.venue_issns:
                 clauses.append(f"primary_location.source.issn:{'|'.join(filters.venue_issns)}")
-            if filters.author:
-                clauses.append(f"raw_author_name.search:{filters.author}")
+            author_specs = [parse_author_spec(a) for a in filters.effective_authors]
+            if author_specs:
+                orcids = [s.value for s in author_specs if s.kind == "orcid"]
+                oa_ids = [s.value for s in author_specs if s.kind == "openalex"]
+                names = [s.value for s in author_specs if s.kind == "name"]
+                if filters.author_match == "all":
+                    clauses.extend(f"authorships.author.orcid:{v}" for v in orcids)
+                    clauses.extend(f"authorships.author.id:{v}" for v in oa_ids)
+                    clauses.extend(f"raw_author_name.search:{v}" for v in names)
+                else:
+                    if orcids:
+                        clauses.append(f"authorships.author.orcid:{'|'.join(orcids)}")
+                    if oa_ids:
+                        clauses.append(f"authorships.author.id:{'|'.join(oa_ids)}")
+                    if names:
+                        clauses.append(f"raw_author_name.search:{'|'.join(names)}")
             if not filters.include_preprints:
                 clauses.append("type:!preprint")
         if clauses:
@@ -314,7 +331,11 @@ class OpenAlexProvider(Provider):
         oa = item.get("open_access") or {}
         ids = item.get("ids") or {}
         authors = [
-            {"display_name": (a.get("author") or {}).get("display_name"), "orcid": (a.get("author") or {}).get("orcid")}
+            {
+                "display_name": (a.get("author") or {}).get("display_name"),
+                "orcid": (a.get("author") or {}).get("orcid"),
+                "is_corresponding": bool(a.get("is_corresponding", False)),
+            }
             for a in item.get("authorships") or []
         ]
         abstract = restore_abstract(item.get("abstract_inverted_index"))

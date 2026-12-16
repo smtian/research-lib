@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -11,6 +12,8 @@ from ..models import Author
 DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.I)
 ARXIV_DOI_RE = re.compile(r"^10\.48550/arxiv\.(.+)$", re.I)
 ARXIV_URL_RE = re.compile(r"^https?://(?:export\.)?arxiv\.org/(?:abs|pdf)/([^?#]+?)(?:\.pdf)?$", re.I)
+ORCID_RE = re.compile(r"^(?:https?://orcid\.org/|orcid:\s*)?(\d{4}-\d{4}-\d{4}-\d{3}[\dX])/?$", re.I)
+OPENALEX_AUTHOR_RE = re.compile(r"^(?:https?://openalex\.org/|openalex:\s*)?(A\d+)/?$", re.I)
 
 
 def normalize_doi(value: str | None) -> str | None:
@@ -91,6 +94,117 @@ def extract_arxiv_id(*, doi: str | None = None, url: str | None = None) -> str |
     return None
 
 
+def normalize_orcid(value: Any) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    match = ORCID_RE.fullmatch(raw)
+    return match.group(1).upper() if match else None
+
+
+def normalize_openalex_author_id(value: Any) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    match = OPENALEX_AUTHOR_RE.fullmatch(raw)
+    return match.group(1).upper() if match else None
+
+
+def _ascii_fold(text: str) -> str:
+    return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+
+
+@dataclass(frozen=True)
+class AuthorSpec:
+    raw: str
+    kind: str  # "orcid" | "openalex" | "name"
+    value: str
+    surname: str = ""
+    given_tokens: tuple[str, ...] = ()
+    initials: str = ""
+
+
+def _parse_name_parts(name: str) -> tuple[str, tuple[str, ...], str]:
+    """Parse 'First Middle Last', 'Last, First Middle', or 'Last FM' into (surname, given_tokens, initials)."""
+    folded = _ascii_fold(name).strip()
+    if not folded:
+        return "", (), ""
+    if "," in folded:
+        left, right = folded.split(",", 1)
+        surname_raw = left.strip()
+        given_raw = right.strip()
+        given_words = [w.lower() for w in re.findall(r"[A-Za-z]+", given_raw)]
+    else:
+        tokens = [t for t in folded.split() if t]
+        if len(tokens) == 1:
+            surname_raw = tokens[0]
+            given_words = []
+        elif len(tokens) >= 2 and re.fullmatch(r"[A-Z]{1,3}", tokens[-1]):
+            # Europe PMC / Medline style: "Coelho LP" or "Samayoa JA"
+            surname_raw = tokens[-2]
+            given_words = list(tokens[-1].lower())
+        else:
+            surname_raw = tokens[-1]
+            given_words = [w.lower() for w in re.findall(r"[A-Za-z]+", " ".join(tokens[:-1]))]
+    surname = re.sub(r"[^a-z0-9]", "", surname_raw.lower())
+    initials = "".join(w[0] for w in given_words if w)
+    return surname, tuple(given_words), initials
+
+
+def parse_author_spec(raw: str) -> AuthorSpec:
+    cleaned = " ".join(raw.strip().split())
+    orcid = normalize_orcid(cleaned)
+    if orcid:
+        return AuthorSpec(raw=cleaned, kind="orcid", value=orcid)
+    oa_id = normalize_openalex_author_id(cleaned)
+    if oa_id:
+        return AuthorSpec(raw=cleaned, kind="openalex", value=oa_id)
+    surname, given_tokens, initials = _parse_name_parts(cleaned)
+    return AuthorSpec(
+        raw=cleaned,
+        kind="name",
+        value=_ascii_fold(cleaned),
+        surname=surname,
+        given_tokens=given_tokens,
+        initials=initials,
+    )
+
+
+def author_name_matches(candidate_name: str, spec: AuthorSpec) -> bool:
+    """Match an author name tolerating initials, middle names, accents, and 'Last, First' order."""
+    if spec.kind != "name" or not spec.surname:
+        return False
+    cand_surname, cand_given, cand_initials = _parse_name_parts(candidate_name)
+    if not cand_surname:
+        return False
+    # Support exact surname match or hyphenated/compound tail match (e.g. "Fuente-Nunez" vs "Nunez").
+    cand_folded = re.sub(r"[^a-z0-9]", "", _ascii_fold(candidate_name).lower())
+    if cand_surname != spec.surname and not (len(spec.surname) >= 4 and cand_surname.endswith(spec.surname)):
+        if not (len(spec.surname) >= 5 and spec.surname in cand_folded and not spec.given_tokens):
+            return False
+    if not spec.given_tokens:
+        return True
+    if not cand_given:
+        return True
+    # First given token / initial must be compatible.
+    q_first = spec.given_tokens[0]
+    c_first = cand_given[0]
+    if q_first[0] != c_first[0]:
+        return False
+    if len(q_first) > 1 and len(c_first) > 1 and not (c_first.startswith(q_first) or q_first.startswith(c_first)):
+        return False
+    # If both have a second given token/initial, ensure no contradiction.
+    if len(spec.given_tokens) >= 2 and len(cand_given) >= 2:
+        q_second, c_second = spec.given_tokens[1], cand_given[1]
+        if q_second[0] != c_second[0]:
+            return False
+    return True
+
+
 def author_surname(name: str | None) -> str:
     """Extract normalized ASCII-folded surname from 'First Last', 'Last, First', or 'Last AB'."""
     if not name or not name.strip():
@@ -162,11 +276,13 @@ def author_names(values: list[Any] | None, *, key: str = "display_name") -> list
     result = []
     for item in values or []:
         if isinstance(item, str):
-            name, orcid = item, None
+            name, orcid, is_corr = item, None, False
         else:
-            name, orcid = item.get(key) or item.get("name"), item.get("orcid")
+            name = item.get(key) or item.get("name")
+            orcid = normalize_orcid(item.get("orcid")) or item.get("orcid")
+            is_corr = bool(item.get("is_corresponding", False))
         if name:
-            result.append(Author(name=name, orcid=orcid))
+            result.append(Author(name=name, orcid=orcid, is_corresponding=is_corr))
     return result
 
 

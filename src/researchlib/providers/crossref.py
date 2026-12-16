@@ -10,7 +10,7 @@ from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
 from ..query import plain_query
 from .base import Provider
-from .utils import clean_text, extract_arxiv_id, normalize_doi, provenance
+from .utils import clean_text, extract_arxiv_id, normalize_doi, parse_author_spec, provenance
 
 
 class CrossrefProvider(Provider):
@@ -36,15 +36,19 @@ class CrossrefProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         rows = min(per_page or self.per_page, 1000)
-        query_param = "query.title" if filters.scope == "title" else "query.bibliographic"
         params: dict[str, Any] = {
-            query_param: plain_query(query),
             "rows": rows,
             "cursor": cursor or "*",
             "select": "DOI,title,author,published,published-print,published-online,container-title,type,abstract,URL",
         }
-        if filters.author:
-            params["query.author"] = filters.author
+        if query and query.strip():
+            query_param = "query.title" if filters.scope == "title" else "query.bibliographic"
+            params[query_param] = plain_query(query)
+        author_specs = [parse_author_spec(a) for a in filters.effective_authors]
+        name_authors = [s.value for s in author_specs if s.kind == "name"]
+        orcid_authors = [s.value for s in author_specs if s.kind == "orcid"]
+        if name_authors:
+            params["query.author"] = " ".join(name_authors)
         journal_names = [v for v in filters.effective_venues if v.casefold() != "arxiv"]
         if journal_names and not filters.venue_issns:
             params["query.container-title"] = " ".join(journal_names)
@@ -58,6 +62,8 @@ class CrossrefProvider(Provider):
             clauses.append(f"from-pub-date:{start_date}")
         if end_date:
             clauses.append(f"until-pub-date:{end_date}")
+        for orcid in orcid_authors:
+            clauses.append(f"orcid:{orcid}")
         for issn in filters.venue_issns:
             clauses.append(f"issn:{issn}")
         if not filters.include_preprints:

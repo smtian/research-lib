@@ -8,7 +8,7 @@ from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
 from ..query import pubmed_query
 from .base import Provider
-from .utils import normalize_doi, normalize_pmcid, normalize_pmid, provenance, year_from
+from .utils import normalize_doi, normalize_pmcid, normalize_pmid, parse_author_spec, provenance, year_from
 
 
 _MONTHS = {
@@ -53,10 +53,34 @@ class PubMedProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         field = "Title" if filters.scope == "title" else ("Title/Abstract" if filters.scope == "title_abstract" else None)
-        terms = [pubmed_query(query, field=field)]
+        terms: list[str] = []
+        if query and query.strip():
+            terms.append(pubmed_query(query, field=field))
         terms.extend(f'"{mesh}"[MeSH Terms]' for mesh in filters.mesh)
-        if filters.author:
-            terms.append(f'"{filters.author}"[Author]')
+        author_clauses: list[str] = []
+        for raw_author in filters.effective_authors:
+            spec = parse_author_spec(raw_author)
+            if spec.kind == "openalex":
+                continue
+            if spec.kind == "orcid":
+                author_clauses.append(f'"{spec.value}"[auid]')
+            elif filters.author_role == "first":
+                if spec.initials:
+                    author_clauses.append(f'("{spec.value}"[1AU] OR "{spec.surname} {spec.initials}"[1AU])')
+                else:
+                    author_clauses.append(f'"{spec.value}"[1AU]')
+            elif filters.author_role == "last":
+                if spec.initials:
+                    author_clauses.append(f'("{spec.value}"[LASTAU] OR "{spec.surname} {spec.initials}"[LASTAU])')
+                else:
+                    author_clauses.append(f'"{spec.value}"[LASTAU]')
+            elif spec.initials:
+                author_clauses.append(f'("{spec.value}"[FAU] OR "{spec.surname} {spec.initials}"[AU])')
+            else:
+                author_clauses.append(f'"{spec.value}"[AU]')
+        if author_clauses:
+            joiner = " AND " if filters.author_match == "all" else " OR "
+            terms.append(joiner.join(author_clauses))
         journal_names = [v for v in filters.effective_venues if v.casefold() != "arxiv"]
         if len(journal_names) == 1:
             terms.append(f'"{journal_names[0]}"[Journal]')

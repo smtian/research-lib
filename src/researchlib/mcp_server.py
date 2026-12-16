@@ -23,30 +23,34 @@ mcp = MCPServer(
 
 
 ScopeLiteral = Literal["title_abstract", "title_abstract_keywords", "title", "all", "semantic"]
+AuthorRoleLiteral = Literal["any", "first", "last", "corresponding"]
+AuthorMatchLiteral = Literal["any", "all"]
 
 
 @mcp.tool()
 def search_papers(
-    query: str,
+    query: str | None = None,
     sources: list[str] | None = None,
     scope: ScopeLiteral = "title_abstract",
     mode: Literal["quick", "deep"] = "quick",
-    sort: Literal["relevance", "recent", "citations"] = "relevance",
+    sort: Literal["relevance", "recent", "citations"] | None = None,
     limit: int = 10,
     from_year: int | None = None,
     to_year: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
-    author: str | None = None,
+    author: str | list[str] | None = None,
+    author_role: AuthorRoleLiteral = "any",
+    author_match: AuthorMatchLiteral = "any",
     venue: str | list[str] | None = None,
     include_preprints: bool = True,
     output: Literal["compact", "full"] = "compact",
 ) -> dict[str, Any]:
     """Search OpenAlex, Europe PMC, PubMed, Crossref, and arXiv; merge and rank results.
 
-    Defaults to scope='title_abstract' (title + abstract) for high precision; switch to
-    'title_abstract_keywords', 'title', 'all' (includes fulltext on OpenAlex), or 'semantic'.
-    Defaults to compact output (omitting abstracts); call get_papers for full abstracts.
+    Provide `query`, `author`, or both. `author` accepts names, ORCIDs (0000-...), or OpenAlex
+    Author IDs (A...); pass a list for multiple authors with `author_match='any'` (OR) or `'all'` (AND).
+    Defaults to scope='title_abstract' and compact output (call get_papers for full abstracts).
     """
     return facade.search_papers(
         query,
@@ -60,6 +64,8 @@ def search_papers(
         from_date=from_date,
         to_date=to_date,
         author=author,
+        author_role=author_role,
+        author_match=author_match,
         venue=venue,
         include_preprints=include_preprints,
         output=output,

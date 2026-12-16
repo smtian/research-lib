@@ -6,7 +6,7 @@ from ..http import HTTPClient
 from ..models import Author, DiscoveryPage, PaperRecord, SearchFilters
 from ..query import europe_pmc_query
 from .base import Provider
-from .utils import extract_arxiv_id, normalize_doi, normalize_pmcid, normalize_pmid, provenance, year_from
+from .utils import extract_arxiv_id, normalize_doi, normalize_pmcid, normalize_pmid, parse_author_spec, provenance, year_from
 
 
 class EuropePMCProvider(Provider):
@@ -24,20 +24,35 @@ class EuropePMCProvider(Provider):
         *,
         per_page: int | None = None,
     ) -> DiscoveryPage:
-        actual = europe_pmc_query(query, title_only=(filters.scope == "title"))
+        clauses: list[str] = []
+        if query and query.strip():
+            clauses.append(f"({europe_pmc_query(query, title_only=(filters.scope == 'title'))})")
         start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
         end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
         if start_date or end_date:
-            actual += f" AND FIRST_PDATE:[{start_date or '1000-01-01'} TO {end_date or '3000-12-31'}]"
-        if filters.author:
-            actual += f' AND AUTH:"{filters.author}"'
+            clauses.append(f"FIRST_PDATE:[{start_date or '1000-01-01'} TO {end_date or '3000-12-31'}]")
+        author_clauses: list[str] = []
+        for raw_author in filters.effective_authors:
+            spec = parse_author_spec(raw_author)
+            if spec.kind == "openalex":
+                continue
+            if spec.kind == "orcid":
+                author_clauses.append(f'AUTHORID:"{spec.value}"')
+            elif filters.author_role == "first":
+                author_clauses.append(f'FIRST_AUTH:"{spec.value}"')
+            else:
+                author_clauses.append(f'AUTH:"{spec.value}"')
+        if author_clauses:
+            joiner = " AND " if filters.author_match == "all" else " OR "
+            clauses.append("(" + joiner.join(author_clauses) + ")")
         journal_names = [v for v in filters.effective_venues if v.casefold() != "arxiv"]
         if len(journal_names) == 1:
-            actual += f' AND JOURNAL:"{journal_names[0]}"'
+            clauses.append(f'JOURNAL:"{journal_names[0]}"')
         elif len(journal_names) > 1:
-            actual += " AND (" + " OR ".join(f'JOURNAL:"{v}"' for v in journal_names) + ")"
+            clauses.append("(" + " OR ".join(f'JOURNAL:"{v}"' for v in journal_names) + ")")
         if not filters.include_preprints:
-            actual += " AND NOT SRC:PPR"
+            clauses.append("NOT SRC:PPR")
+        actual = " AND ".join(clauses)
         params: dict[str, Any] = {
             "query": actual,
             "format": "json",

@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 class Author(BaseModel):
     name: str
     orcid: str | None = None
+    is_corresponding: bool = False
 
 
 class PaperRecord(BaseModel):
@@ -53,6 +54,9 @@ class SearchFilters(BaseModel):
     start_date: str | None = None
     end_date: str | None = None
     author: str | None = None
+    authors: list[str] = Field(default_factory=list)
+    author_role: str = "any"
+    author_match: str = "any"
     venue: str | None = None
     venues: list[str] = Field(default_factory=list)
     venue_issns: list[str] = Field(default_factory=list)
@@ -62,6 +66,12 @@ class SearchFilters(BaseModel):
     semantic: bool = False
     scope: str = "title_abstract"
     sort: str = "relevance"
+
+    @property
+    def effective_authors(self) -> list[str]:
+        if self.authors:
+            return self.authors
+        return [self.author] if self.author else []
 
     @property
     def effective_venues(self) -> list[str]:

@@ -12,6 +12,7 @@ from .models import PaperRecord, RealtimeSearchResult, SearchFilters
 from .progress import ProgressCallback, emit_progress
 from .providers import CrossrefProvider, EuropePMCProvider, OpenAlexProvider, ProviderRegistry, PubMedProvider
 from .providers.arxiv import ArxivProvider
+from .providers.utils import AuthorSpec, author_name_matches, normalize_orcid, parse_author_spec
 from .query import plain_variants
 from .ranking import rank_records, sort_hits
 
@@ -59,6 +60,31 @@ class ProviderResult:
     truncated: bool = False
 
 
+def _author_matches_record(record: PaperRecord, spec: AuthorSpec, *, role: str = "any") -> bool:
+    if not record.authors:
+        return True
+    if role == "first":
+        pool = record.authors[:1]
+    elif role == "last":
+        pool = record.authors[-1:]
+    elif role == "corresponding":
+        corresponding = [a for a in record.authors if a.is_corresponding]
+        pool = corresponding or record.authors[-1:]
+    else:
+        pool = record.authors
+
+    if spec.kind == "orcid":
+        pool_orcids = [norm for a in pool if (norm := normalize_orcid(a.orcid))]
+        if pool_orcids:
+            return spec.value in pool_orcids
+        # Some providers omit ORCIDs in returned author lists even when filtering by ORCID upstream.
+        return role == "any"
+    if spec.kind == "openalex":
+        # OpenAlex filtered upstream by authorships.author.id.
+        return True
+    return any(author_name_matches(a.name, spec) for a in pool)
+
+
 def _matches_filters(record: PaperRecord, filters: SearchFilters) -> bool:
     if filters.from_year or filters.to_year:
         if record.year is None:
@@ -82,9 +108,13 @@ def _matches_filters(record: PaperRecord, filters: SearchFilters) -> bool:
     if not filters.include_preprints:
         if record.publication_status == "preprint" or record.document_type == "preprint":
             return False
-    if filters.author:
-        needle = filters.author.strip().casefold()
-        if record.authors and not any(needle in a.name.casefold() for a in record.authors):
+    if filters.effective_authors:
+        specs = [parse_author_spec(a) for a in filters.effective_authors]
+        checks = [_author_matches_record(record, spec, role=filters.author_role) for spec in specs]
+        if filters.author_match == "all":
+            if not all(checks):
+                return False
+        elif not any(checks):
             return False
     if filters.effective_venues and not filters.venue_issns and record.source in {"openalex", "crossref"}:
         if not record.journal:
@@ -102,7 +132,7 @@ class SearchService:
 
     def search(
         self,
-        query: str | list[str],
+        query: str | list[str] | None,
         *,
         mode: str = "quick",
         sort: str = "relevance",
@@ -115,13 +145,17 @@ class SearchService:
             raise ValueError("mode must be quick or deep")
         if sort not in {"relevance", "recent", "citations"}:
             raise ValueError("sort must be relevance, recent, or citations")
-        raw_queries = [query] if isinstance(query, str) else list(query)
+        raw_queries = [] if query is None else ([query] if isinstance(query, str) else list(query))
         queries = list(dict.fromkeys(q.strip() for q in raw_queries if q.strip()))
-        if not queries:
-            raise ValueError("a non-empty query is required")
         filters = (filters or SearchFilters()).model_copy(update={"sort": sort})
+        if not queries and not filters.effective_authors:
+            raise ValueError("a non-empty query or author filter is required")
         if filters.scope not in VALID_SEARCH_SCOPES:
             raise ValueError(f"unsupported scope: {filters.scope}; available: {', '.join(VALID_SEARCH_SCOPES)}")
+        if filters.author_role not in {"any", "first", "last", "corresponding"}:
+            raise ValueError("author_role must be any, first, last, or corresponding")
+        if filters.author_match not in {"any", "all"}:
+            raise ValueError("author_match must be any or all")
         if filters.from_year and filters.to_year and filters.from_year > filters.to_year:
             raise ValueError("from_year must be <= to_year")
         if filters.start_date and filters.end_date and filters.start_date > filters.end_date:
@@ -138,6 +172,12 @@ class SearchService:
             providers = [p for p in providers if p.name != "arxiv"]
         if filters.effective_venues and not any(v.strip().casefold() == "arxiv" for v in filters.effective_venues):
             providers = [p for p in providers if p.name != "arxiv"]
+        if filters.effective_authors:
+            author_specs = [parse_author_spec(a) for a in filters.effective_authors]
+            if all(s.kind == "openalex" for s in author_specs):
+                providers = [p for p in providers if p.name == "openalex"]
+            elif all(s.kind in {"orcid", "openalex"} for s in author_specs):
+                providers = [p for p in providers if p.name != "arxiv"]
         quota = max(1, math.ceil(target / max(len(providers), 1)))
         collected: list[PaperRecord] = []
         failures: dict[str, str] = {}
@@ -151,9 +191,10 @@ class SearchService:
                 f"Searching {total_providers} source(s) ({', '.join(p.name for p in providers)})...",
             )
         completed = 0
+        effective_queries = queries or [""]
         with ThreadPoolExecutor(max_workers=min(len(providers), 8) or 1) as executor:
             futures = {
-                executor.submit(self._fetch_provider, provider, queries, quota, filters, mode): provider.name
+                executor.submit(self._fetch_provider, provider, effective_queries, quota, filters, mode): provider.name
                 for provider in providers
             }
             for future in as_completed(futures):
@@ -182,7 +223,7 @@ class SearchService:
             status = "ok"
         return RealtimeSearchResult(
             status=status,
-            query=queries[0] if len(queries) == 1 else " | ".join(queries),
+            query=queries[0] if len(queries) == 1 else (" | ".join(queries) if queries else ""),
             sources=[p.name for p in providers],
             scope=filters.scope,
             sort=sort,
@@ -201,7 +242,8 @@ class SearchService:
     ) -> ProviderResult:
         result = ProviderResult()
         semantic_enabled = (
-            mode == "deep"
+            bool(queries and queries[0])
+            and mode == "deep"
             and provider.name == "openalex"
             and getattr(provider, "semantic_search", False)
             and filters.scope != "semantic"
@@ -210,7 +252,7 @@ class SearchService:
         normal_quota = max(1, quota - semantic_quota)
         provider_queries: list[tuple[str, str]] = []
         for query_index, query in enumerate(queries):
-            if provider.name == "crossref":
+            if provider.name == "crossref" and query:
                 variants = plain_variants(query, max_variants=3 if mode == "quick" else 6)
                 provider_queries.extend((f"q{query_index + 1}v{i + 1}", variant) for i, variant in enumerate(variants))
             else:

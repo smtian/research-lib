@@ -68,32 +68,50 @@ def _related_payload(result: RelatedPapersResult, output: str) -> dict[str, Any]
 
 
 ScopeLiteral = Literal["title_abstract", "title_abstract_keywords", "title", "all", "semantic"]
+AuthorRoleLiteral = Literal["any", "first", "last", "corresponding"]
+AuthorMatchLiteral = Literal["any", "all"]
+
+
+def _normalize_authors_arg(author: str | list[str] | None) -> list[str]:
+    """Accept a single author string (including 'Last, First'), semicolon-separated list, or list[str]."""
+    if author is None:
+        return []
+    raw_items = [author] if isinstance(author, str) else list(author)
+    return [part.strip() for item in raw_items for part in item.split(";") if part.strip()]
 
 
 def search_papers(
-    query: str,
+    query: str | None = None,
     *,
     sources: list[str] | None = None,
     scope: ScopeLiteral | None = None,
     mode: Literal["quick", "deep"] = "quick",
-    sort: Literal["relevance", "recent", "citations"] = "relevance",
+    sort: Literal["relevance", "recent", "citations"] | None = None,
     limit: int = 10,
     from_year: int | None = None,
     to_year: int | None = None,
     from_date: str | None = None,
     to_date: str | None = None,
-    author: str | None = None,
+    author: str | list[str] | None = None,
+    author_role: AuthorRoleLiteral = "any",
+    author_match: AuthorMatchLiteral = "any",
     venue: str | list[str] | None = None,
     include_preprints: bool = True,
     output: Literal["compact", "full"] = "compact",
     on_progress: ProgressCallback | None = None,
 ) -> dict[str, Any]:
-    if not query or not query.strip():
-        return {"status": "invalid", "error": "query must be non-empty"}
+    clean_query = query.strip() if query else ""
+    author_list = _normalize_authors_arg(author)
+    if not clean_query and not author_list:
+        return {"status": "invalid", "error": "provide a non-empty query or author filter"}
     if output not in {"compact", "full"}:
         return {"status": "invalid", "error": "output must be compact or full"}
     if scope is not None and scope not in VALID_SEARCH_SCOPES:
         return {"status": "invalid", "error": f"unsupported scope: {scope}; available: {', '.join(VALID_SEARCH_SCOPES)}"}
+    if author_role not in {"any", "first", "last", "corresponding"}:
+        return {"status": "invalid", "error": "author_role must be any, first, last, or corresponding"}
+    if author_match not in {"any", "all"}:
+        return {"status": "invalid", "error": "author_match must be any or all"}
     if from_year and to_year and from_year > to_year:
         return {"status": "invalid", "error": "from_year must be <= to_year"}
     try:
@@ -106,6 +124,7 @@ def search_papers(
     except ValueError as exc:
         return {"status": "invalid", "error": str(exc)}
     effective_scope = scope or settings.search.default_scope
+    effective_sort = sort if sort is not None else ("recent" if not clean_query else "relevance")
 
     raw_venues: list[str] = []
     if isinstance(venue, str):
@@ -144,20 +163,23 @@ def search_papers(
         to_year=to_year,
         start_date=parsed_start.isoformat() if parsed_start else None,
         end_date=parsed_end.isoformat() if parsed_end else None,
-        author=author.strip() if author and author.strip() else None,
+        author=author_list[0] if len(author_list) == 1 else None,
+        authors=author_list,
+        author_role=author_role,
+        author_match=author_match,
         venue=venue_names[0] if len(venue_names) == 1 else None,
         venues=venue_names,
         venue_issns=venue_issns,
         include_preprints=include_preprints,
         scope=effective_scope,
-        sort=sort,
+        sort=effective_sort,
     )
     try:
         progress_kw = {"on_progress": on_progress} if on_progress is not None else {}
         result = SearchService(registry, settings).search(
-            query.strip(),
+            clean_query or None,
             mode=mode,
-            sort=sort,
+            sort=effective_sort,
             result_limit=min(max(limit, 1), 100),
             filters=filters,
             **progress_kw,
