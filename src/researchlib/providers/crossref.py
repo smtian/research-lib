@@ -38,7 +38,21 @@ class CrossrefProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         rows = min(per_page or self.per_page, 1000)
-        use_offset = filters.sort == "recent"
+        has_query = bool(query and query.strip())
+        author_specs = [parse_author_spec(a) for a in filters.effective_authors]
+        name_authors = [s.value for s in author_specs if s.kind == "name"]
+        orcid_authors = [s.value for s in author_specs if s.kind == "orcid"]
+        journal_names = [v for v in filters.effective_venues if v.casefold() != "arxiv"]
+        # Crossref's query.author and query.container-title are soft relevance queries, not strict filters.
+        # Combining them with sort=published floods page 1 with unrelated recent works sharing a surname/word.
+        has_soft_filter = bool(name_authors or (journal_names and not filters.venue_issns))
+        use_offset = (
+            not has_soft_filter
+            and (
+                filters.sort == "recent"
+                or (not has_query and filters.sort in {"relevance", "balanced"})
+            )
+        )
         params: dict[str, Any] = {
             "rows": rows,
             "select": "DOI,title,subtitle,author,published,published-print,published-online,container-title,type,abstract,URL,ISSN",
@@ -52,15 +66,11 @@ class CrossrefProvider(Provider):
             params["order"] = "desc"
         else:
             params["cursor"] = cursor or "*"
-        if query and query.strip():
+        if has_query:
             query_param = "query.title" if filters.scope == "title" else "query.bibliographic"
             params[query_param] = plain_query(query)
-        author_specs = [parse_author_spec(a) for a in filters.effective_authors]
-        name_authors = [s.value for s in author_specs if s.kind == "name"]
-        orcid_authors = [s.value for s in author_specs if s.kind == "orcid"]
         if name_authors:
             params["query.author"] = " ".join(name_authors)
-        journal_names = [v for v in filters.effective_venues if v.casefold() != "arxiv"]
         if journal_names and not filters.venue_issns:
             params["query.container-title"] = " ".join(journal_names)
         clauses = []

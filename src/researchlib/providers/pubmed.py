@@ -63,29 +63,45 @@ class PubMedProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         field = "Title" if filters.scope == "title" else ("Title/Abstract" if filters.scope == "title_abstract" else None)
+        has_query = bool(query and query.strip())
         terms: list[str] = []
-        if query and query.strip():
+        if has_query:
             terms.append(pubmed_query(query, field=field))
         terms.extend(f'"{mesh}"[MeSH Terms]' for mesh in filters.mesh)
         author_clauses: list[str] = []
+        has_initials_fallback = False
         for raw_author in filters.effective_authors:
             spec = parse_author_spec(raw_author)
             if spec.kind == "openalex":
                 continue
             if spec.kind == "orcid":
                 author_clauses.append(f'"{spec.value}"[auid]')
-            elif filters.author_role == "first":
-                if spec.initials:
+                continue
+            has_full_given = any(len(tok) > 1 for tok in spec.given_tokens)
+            # Single-letter initial fallback (e.g. "guo b"[AU]) matches tens of thousands of unrelated authors.
+            # When a full given name with a 1-letter initial is provided, query the exact full-name tag only.
+            use_initials_fallback = bool(spec.initials) and not (has_full_given and len(spec.initials) == 1)
+            if filters.author_role == "first":
+                if use_initials_fallback:
+                    has_initials_fallback = True
                     author_clauses.append(f'("{spec.value}"[1AU] OR "{spec.surname} {spec.initials}"[1AU])')
+                elif spec.initials:
+                    author_clauses.append(f'"{spec.value}"[1AU]')
                 else:
                     author_clauses.append(_pubmed_author_token(spec.value, "1AU"))
             elif filters.author_role == "last":
-                if spec.initials:
+                if use_initials_fallback:
+                    has_initials_fallback = True
                     author_clauses.append(f'("{spec.value}"[LASTAU] OR "{spec.surname} {spec.initials}"[LASTAU])')
+                elif spec.initials:
+                    author_clauses.append(f'"{spec.value}"[LASTAU]')
                 else:
                     author_clauses.append(_pubmed_author_token(spec.value, "LASTAU"))
-            elif spec.initials:
+            elif use_initials_fallback:
+                has_initials_fallback = True
                 author_clauses.append(f'("{spec.value}"[FAU] OR "{spec.surname} {spec.initials}"[AU])')
+            elif spec.initials:
+                author_clauses.append(f'"{spec.value}"[FAU]')
             else:
                 author_clauses.append(_pubmed_author_token(spec.value, "AU"))
         if author_clauses:
@@ -98,12 +114,19 @@ class PubMedProvider(Provider):
             terms.append(" OR ".join(f'"{v}"[Journal]' for v in journal_names))
         actual = " AND ".join(f"({term})" for term in terms)
         retmax = min(per_page or self.per_page, 200)
+        use_pub_date = (
+            not has_initials_fallback
+            and (
+                filters.sort == "recent"
+                or (not has_query and filters.sort in {"relevance", "balanced"})
+            )
+        )
         params: dict[str, Any] = {
             **self._common(),
             "db": "pubmed",
             "term": actual,
             "retmode": "json",
-            "sort": "pub_date" if filters.sort == "recent" else "relevance",
+            "sort": "pub_date" if use_pub_date else "relevance",
             "retmax": retmax,
             "retstart": int(cursor or 0),
         }

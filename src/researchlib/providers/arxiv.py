@@ -39,7 +39,8 @@ class ArxivProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         clauses: list[str] = []
-        if query and query.strip():
+        has_query = bool(query and query.strip())
+        if has_query:
             compiled = arxiv_query(query, field="ti" if filters.scope == "title" else "all")
             if compiled:
                 clauses.append(f"({compiled})")
@@ -70,7 +71,12 @@ class ArxivProvider(Provider):
         max_results = min(max(per_page or self.page_size, 1), 2000)
         sort_by = (
             "submittedDate"
-            if (filters.sort == "recent" or filters.start_date or filters.end_date)
+            if (
+                filters.sort == "recent"
+                or filters.start_date
+                or filters.end_date
+                or (not has_query and filters.sort in {"relevance", "balanced"})
+            )
             else "relevance"
         )
         response = self.http.get(

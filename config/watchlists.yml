@@ -1,59 +1,56 @@
-# Example tracking presets bundled with ResearchLib.
-# Copy or override this file at ~/.config/researchlib/watchlists.yml to maintain your own presets.
-# Run `rlib watchlists` (CLI) or `list_config("watchlists")` (MCP) to inspect active presets.
+# ResearchLib tracking watchlists.
+# Manage via `rlib watchlists add/show/remove` (CLI) or `manage_watchlist` (MCP).
+# Run `rlib watch <slug>` or `track_watchlist("<slug>")` to execute a preset.
 
 watchlists:
   ai-agents:
     name: AI Agents & LLM Reasoning
-    description: >
-      Recent preprints and journal articles on autonomous LLM agents,
-      tool use, reasoning benchmarks, and scientific AI assistants.
-    query: >-
-      ("language model" OR LLM OR "foundation model")
-      AND (agent OR "tool use" OR reasoning OR benchmark)
-    venues:
-      - Nature
-      - Science
-      - Nature Communications
-    preprint_sources:
-      - arxiv
-    categories:
-      - cs.AI
-      - cs.CL
-      - cs.LG
-    days: 7
+    description: 'Recent preprints and journal articles on autonomous LLM agents, tool use, reasoning
+      benchmarks, and scientific AI assistants.
 
+      '
+    query: ("language model" OR LLM OR "foundation model") AND (agent OR "tool use" OR reasoning OR benchmark)
+    venues:
+    - Nature
+    - Science
+    - Nature Communications
+    preprint_sources:
+    - arxiv
+    categories:
+    - cs.AI
+    - cs.CL
+    - cs.LG
+    days: 7
   computational-biology:
     name: Computational Biology & Genomics
-    description: >
-      Methods, benchmarks, and resources in genomics, protein modeling,
-      metagenomics, and biological sequence analysis.
-    query: >-
-      (genomics OR metagenomics OR "protein language model"
-      OR "sequence analysis" OR "structure prediction")
-      AND (method OR benchmark OR database OR atlas)
-    venues:
-      - Nature
-      - Science
-      - Cell
-      - Nature Methods
-      - Nature Biotechnology
-      - Genome Biology
-      - Bioinformatics
-    preprint_sources:
-      - biorxiv
-    days: 14
+    description: 'Methods, benchmarks, and resources in genomics, protein modeling, metagenomics, and
+      biological sequence analysis.
 
+      '
+    query: (genomics OR metagenomics OR "protein language model" OR "sequence analysis" OR "structure
+      prediction") AND (method OR benchmark OR database OR atlas)
+    venues:
+    - Nature
+    - Science
+    - Cell
+    - Nature Methods
+    - Nature Biotechnology
+    - Genome Biology
+    - Bioinformatics
+    preprint_sources:
+    - biorxiv
+    days: 14
   general-science:
     name: Multidisciplinary Science Highlights
-    description: >
-      Recent peer-reviewed research articles across major multidisciplinary journals.
+    description: 'Recent peer-reviewed research articles across major multidisciplinary journals.
+
+      '
     venues:
-      - Nature
-      - Science
-      - Cell
-      - Nature Communications
-      - Science Advances
-      - Proceedings of the National Academy of Sciences
+    - Nature
+    - Science
+    - Cell
+    - Nature Communications
+    - Science Advances
+    - Proceedings of the National Academy of Sciences
     preprint_sources: []
     days: 7

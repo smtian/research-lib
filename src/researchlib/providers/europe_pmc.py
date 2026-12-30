@@ -26,7 +26,8 @@ class EuropePMCProvider(Provider):
         per_page: int | None = None,
     ) -> DiscoveryPage:
         clauses: list[str] = []
-        if query and query.strip():
+        has_query = bool(query and query.strip())
+        if has_query:
             clauses.append(f"({europe_pmc_query(query, title_only=(filters.scope == 'title'))})")
         start_date = filters.start_date or (f"{filters.from_year}-01-01" if filters.from_year else None)
         end_date = filters.end_date or (f"{filters.to_year}-12-31" if filters.to_year else None)
@@ -61,7 +62,7 @@ class EuropePMCProvider(Provider):
             "pageSize": min(per_page or self.per_page, 1000),
             "cursorMark": cursor or "*",
         }
-        if filters.sort == "recent":
+        if filters.sort == "recent" or (not has_query and filters.sort in {"relevance", "balanced"}):
             params["sort"] = "P_PDATE_D desc"
         elif filters.sort == "citations":
             params["sort"] = "CITED desc"
