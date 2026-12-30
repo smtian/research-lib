@@ -147,6 +147,8 @@ rlib track preprints -c cs.LG,cs.AI -s arxiv --days 3 -n 25
 ```bash
 rlib setup                       # 交互式配置 API 密钥与邮箱（写入 ~/.config/researchlib/.env）
 rlib setup --show                # 查看密钥状态（不会明文打印密钥）
+rlib setup --openalex-key KEY --email you@example.org --ncbi-key KEY  # 非交互式配置（Docker / CI）
+rlib setup --clear NCBI_API_KEY  # 删除一个或多个密钥（逗号分隔）
 rlib lang [en|zh]                # 查看或切换默认显示语言
 rlib mcp install                 # 交互式勾选已检测到的 AI 客户端
 rlib mcp install claude-code     # 连接 Claude Code

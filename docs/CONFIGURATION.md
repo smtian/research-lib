@@ -29,6 +29,19 @@ RESEARCHLIB_NO_PROGRESS=         # set to 1 to disable interactive terminal spin
 
 **Never commit or share real API keys.**
 
+### Non-interactive setup
+
+`rlib setup` also accepts flags, so it can run without prompts in Dockerfiles, CI jobs, or dotfile bootstraps:
+
+```bash
+rlib setup --openalex-key "$OPENALEX_KEY" --email you@example.org --ncbi-key "$NCBI_KEY"
+rlib setup --show                                    # print key status (set/unset) and exit
+rlib setup --clear NCBI_API_KEY                      # remove one key
+rlib setup --clear OPENALEX_API_KEY,CONTACT_EMAIL    # or several at once
+```
+
+Passing an empty value (for example `--openalex-key ""`) removes that key as well.
+
 ---
 
 ## Configuration Files

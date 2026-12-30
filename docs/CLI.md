@@ -143,6 +143,8 @@ rlib track preprints -c cs.LG,cs.AI -s arxiv --days 3 -n 25
 ```bash
 rlib setup                       # interactive API key & email wizard (~/.config/researchlib/.env)
 rlib setup --show                # check key status without printing secrets
+rlib setup --openalex-key KEY --email you@example.org --ncbi-key KEY  # non-interactive (Docker / CI)
+rlib setup --clear NCBI_API_KEY  # remove one or more keys (comma-separated)
 rlib lang [en|zh]                # inspect or set default CLI language (en / zh)
 rlib mcp install                 # interactive picker for detected AI clients
 rlib mcp install claude-code     # connect Claude Code

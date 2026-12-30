@@ -29,6 +29,19 @@ RESEARCHLIB_NO_PROGRESS=         # 设为 1 可禁用终端实时进度条
 
 **切勿提交或泄露真实的 API 密钥。**
 
+### 非交互式配置
+
+`rlib setup` 也支持通过参数直接传入，无需任何提示，适合在 Dockerfile、CI 任务或 dotfiles 初始化脚本中使用：
+
+```bash
+rlib setup --openalex-key "$OPENALEX_KEY" --email you@example.org --ncbi-key "$NCBI_KEY"
+rlib setup --show                                    # 打印密钥状态（已设置/未设置）后退出
+rlib setup --clear NCBI_API_KEY                      # 删除单个密钥
+rlib setup --clear OPENALEX_API_KEY,CONTACT_EMAIL    # 或用逗号分隔一次删除多个
+```
+
+传入空值（例如 `--openalex-key ""`）同样会删除对应的密钥。
+
 ---
 
 ## 配置文件说明
